@@ -172,21 +172,45 @@ export function deploymentFor(chainId: string): NetworkConfig | null {
   return { chainId: id, registry, pool, rpcUrl }
 }
 
+/** Typhoon's production paymaster: used when VITE_PAYMASTER_URL is not set. */
+export const DEFAULT_PAYMASTER_URL = "https://typhoon-agentic-paymaster-psi.vercel.app"
+
+/** A localhost address is only meaningful in development: production builds ignore it. */
+function notLocal(url: string): string {
+  if (!url) return ""
+  let prod = false
+  try {
+    prod = !!(import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD
+  } catch {
+    prod = false
+  }
+  if (!prod) return url
+  try {
+    const h = new URL(url).hostname
+    if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "0.0.0.0") return ""
+  } catch {
+    return ""
+  }
+  return url
+}
+
 /**
  * A proving service for the Funding page's proof (VITE_PROVER_URL): the JSON-RPC
  * `starknet_proveTransaction` StarkWare's service answers, e.g. e2e/sepolia's `npm run prover`.
  * Empty (the default): Typhoon's paymaster proves it (`POST /prove`, through Starkscan).
  */
 export function proverUrl(): string {
-  return readEnv("VITE_PROVER_URL")
+  return notLocal(readEnv("VITE_PROVER_URL"))
 }
 
 /**
  * Typhoon's paymaster (VITE_PAYMASTER_URL, paymaster/ in this repository): it sends the owner's
- * key-signed calls so the wallet never does. Empty: the wallet sends them.
+ * key-signed calls so the wallet never does. Defaults to Typhoon's production paymaster, so the
+ * built site and the agent's setup file carry it without any env var; VITE_PAYMASTER_URL overrides
+ * it (a localhost value is ignored in production builds).
  */
 export function paymasterUrl(): string {
-  return readEnv("VITE_PAYMASTER_URL")
+  return notLocal(readEnv("VITE_PAYMASTER_URL")) || DEFAULT_PAYMASTER_URL
 }
 
 /**
