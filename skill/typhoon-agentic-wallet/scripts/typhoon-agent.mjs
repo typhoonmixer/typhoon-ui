@@ -1,0 +1,255 @@
+#!/usr/bin/env node
+// typhoon-agent: the command the Typhoon Agentic Wallet skill runs (see ../SKILL.md). It needs
+// Node.js 24 or later. The agent sets itself up with two commands of its own, so its human never
+// runs anything:
+//   node scripts/typhoon-agent.mjs install   installs the skill's packages (exactly the locked ones:
+//                                             npm ci --ignore-scripts --omit=dev), fetches the local prover if the skill
+//                                             came without it (run only if its SHA-256 is the pinned
+//                                             one) and checks this machine
+//   node scripts/typhoon-agent.mjs connect [--file <path>]
+//                                             takes the setup file the human downloaded from the
+//                                             Typhoon app (newest typhoon-setup-*.env in Downloads,
+//                                             Desktop, home or the current folder, or --file), checks
+//                                             it, stores it privately (~/.config/typhoon-agentic-wallet/setup.env, mode
+//                                             600) and deletes the downloaded copy. It never prints
+//                                             a key.
+// Every other command loads that stored setup file, unless TYPHOON_VAULT is already set in the
+// environment (a runtime's secret store, or node --env-file).
+//
+// Typhoon's agent code is in the .js files next to this one; cli.js is the command.
+
+const INSTALL = "npm ci --ignore-scripts --omit=dev";
+// Where `install` fetches a prover the skill was published without (too big for some skill
+// registries). Integrity comes from the SHA-256 pin in prover-pins.js, not from this host.
+const PROVER_DOWNLOAD = process.env.TYPHOON_PROVER_DOWNLOAD || "https://github.com/esdras-sena/typhoon-agentic-wallet/releases/download";
+const ASK_FOR_FILE =
+  "To finish setting me up I need my Typhoon setup file. Please open the Typhoon app, go to Agents, choose me, and click \"Download setup file\". Tell me when it's downloaded. If I run on another computer, send me the file instead of pasting what's inside it.";
+
+function answer(output, exitCode = 0) {
+  console.log(JSON.stringify(output, null, 2));
+  process.exit(exitCode);
+}
+
+/** Answers as every command does, with what to do: nothing can run until it is fixed. */
+function notInstalled(reason) {
+  answer({ ok: false, code: "NOT_INSTALLED", fix: "node scripts/typhoon-agent.mjs install", reason, final: true }, 1);
+}
+
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+if (nodeMajor < 24) {
+  notInstalled(`the skill needs Node.js 24 or later (StarkWare's STRK20 SDK requires it); this is ${process.versions.node}. Install Node.js 24 or later yourself (for example with nvm), then run the command again`);
+}
+
+const { execFileSync } = await import("node:child_process");
+const { createHash } = await import("node:crypto");
+const fs = await import("node:fs");
+const os = await import("node:os");
+const { basename, join, resolve } = await import("node:path");
+const { fileURLToPath } = await import("node:url");
+
+const skillDir = fileURLToPath(new URL("..", import.meta.url));
+const configBase = process.env.XDG_CONFIG_HOME || join(os.homedir(), ".config");
+// The skill was called typhoon-agent-wallet before: an agent set up then keeps its folder.
+const legacyConfigDir = join(configBase, "typhoon-agent-wallet");
+const configDir =
+  process.env.TYPHOON_HOME ||
+  (!fs.existsSync(join(configBase, "typhoon-agentic-wallet")) && fs.existsSync(legacyConfigDir)
+    ? legacyConfigDir
+    : join(configBase, "typhoon-agentic-wallet"));
+const setupFile = join(configDir, "setup.env");
+const [command, ...args] = process.argv.slice(2);
+const option = (name) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+/** The settings in a setup file (KEY=VALUE lines; comments and blanks skipped), never printed. */
+function parseSetup(text) {
+  const settings = {};
+  let agentName;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const named = /^# For (.+?): vault number \d+/.exec(line);
+    if (named) agentName = named[1];
+    const m = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+    if (m) settings[m[1]] = m[2].trim();
+  }
+  return { settings, agentName };
+}
+
+const REQUIRED = [
+  "TYPHOON_RPC_URL",
+  "TYPHOON_CHAIN_ID",
+  "TYPHOON_REGISTRY",
+  "TYPHOON_POOL",
+  "TYPHOON_VAULT",
+  "TYPHOON_VIEWING_KEY",
+  "TYPHOON_AGENT_KEY",
+  "TYPHOON_PAYMASTER_URL",
+];
+const problemsOf = (settings) => REQUIRED.filter((k) => !settings[k] || settings[k].startsWith("<"));
+
+function proverPlatform() {
+  return `${process.platform}-${process.arch}`;
+}
+
+async function install() {
+  const steps = [];
+  try {
+    // stdout stays one JSON object: npm's own output goes to stderr.
+    execFileSync("npm", INSTALL.split(" ").slice(1), { cwd: skillDir, stdio: ["ignore", 2, 2] });
+    steps.push("packages installed");
+  } catch (error) {
+    answer({ ok: false, code: "INSTALL_FAILED", reason: `${INSTALL} failed in ${skillDir}: ${String(error?.message ?? error).split("\n")[0]}`, final: false }, 1);
+  }
+  const { PROVER_SHA256 } = await import("./prover-pins.js");
+  const platform = proverPlatform();
+  const pin = PROVER_SHA256[platform];
+  const binary = join(skillDir, "scripts", `typhoon-prover-${platform}`);
+  let localProver = false;
+  if (pin) {
+    const sha = (path) => createHash("sha256").update(fs.readFileSync(path)).digest("hex");
+    if (!fs.existsSync(binary) || sha(binary) !== pin) {
+      const url = `${PROVER_DOWNLOAD.replace(/\/$/, "")}/prover-${pin.slice(0, 12)}/typhoon-prover-${platform}`;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const bytes = Buffer.from(await res.arrayBuffer());
+        const got = createHash("sha256").update(bytes).digest("hex");
+        if (got !== pin) throw new Error(`its SHA-256 is ${got}, not the pinned ${pin}: not saved`);
+        fs.writeFileSync(binary, bytes, { mode: 0o755 });
+        steps.push("local prover downloaded and checked");
+      } catch (error) {
+        steps.push(`local prover not available (${String(error?.message ?? error)} from ${url})`);
+      }
+    }
+    if (fs.existsSync(binary) && sha(binary) === pin) {
+      fs.chmodSync(binary, 0o755);
+      localProver = true;
+    }
+  }
+  const gb = (n) => Math.round((n / 2 ** 30) * 10) / 10;
+  const machine = {
+    platform,
+    node: process.versions.node,
+    memoryGb: gb(os.totalmem()),
+    freeMemoryGb: gb(os.freemem()),
+    localProver,
+    enoughMemoryToProve: os.freemem() >= 3.5 * 2 ** 30,
+  };
+  const connected = Boolean(process.env.TYPHOON_VAULT) || fs.existsSync(setupFile);
+  answer({
+    ok: true,
+    installed: true,
+    steps,
+    machine,
+    connected,
+    next: connected
+      ? "run: node scripts/typhoon-agent.mjs register, then status"
+      : "ask your human for the setup file in plain words (tellHuman), then run: node scripts/typhoon-agent.mjs connect",
+    ...(connected ? {} : { tellHuman: ASK_FOR_FILE }),
+  });
+}
+
+function connect() {
+  let source = option("file");
+  if (source) {
+    source = resolve(source.replace(/^~(?=$|\/)/, os.homedir()));
+    if (!fs.existsSync(source)) {
+      answer({ ok: false, code: "SETUP_FILE_NOT_FOUND", reason: `no file at ${source}`, tellHuman: ASK_FOR_FILE, final: true }, 1);
+    }
+  } else {
+    const home = os.homedir();
+    const folders = [...new Set([join(home, "Downloads"), join(home, "Desktop"), home, process.cwd()])];
+    const found = [];
+    for (const folder of folders) {
+      let names = [];
+      try {
+        names = fs.readdirSync(folder);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!/^typhoon-setup.*\.env$/i.test(name) && name !== "agent.env") continue;
+        const path = join(folder, name);
+        try {
+          found.push({ path, at: fs.statSync(path).mtimeMs });
+        } catch {
+          /* gone */
+        }
+      }
+    }
+    found.sort((a, b) => b.at - a.at);
+    if (!found.length) {
+      answer({ ok: false, code: "NOT_CONNECTED", reason: "no Typhoon setup file found in Downloads, Desktop, home or the current folder", tellHuman: ASK_FOR_FILE, final: true }, 1);
+    }
+    source = found[0].path;
+  }
+  const { settings, agentName } = parseSetup(fs.readFileSync(source, "utf8"));
+  const missing = problemsOf(settings);
+  if (missing.length) {
+    answer({
+      ok: false,
+      code: "SETUP_FILE_INVALID",
+      reason: `${basename(source)} is not a complete Typhoon setup file (missing: ${missing.join(", ")})`,
+      tellHuman:
+        "That file isn't a complete Typhoon setup file. Please open the Typhoon app, go to Agents, choose me, and click \"Download setup file\" again (if my key was removed, create a new key there first).",
+      final: true,
+    }, 1);
+  }
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(configDir, 0o700);
+  fs.copyFileSync(source, setupFile);
+  fs.chmodSync(setupFile, 0o600);
+  let removed = false;
+  if (!args.includes("--keep") && resolve(source) !== resolve(setupFile)) {
+    try {
+      fs.unlinkSync(source);
+      removed = true;
+    } catch {
+      /* read-only: say so below */
+    }
+  }
+  answer({
+    ok: true,
+    connected: true,
+    agentName: agentName ?? null,
+    vault: settings.TYPHOON_VAULT,
+    chain: settings.TYPHOON_CHAIN_ID,
+    storedAt: setupFile,
+    downloadedCopyDeleted: removed,
+    next: "run: node scripts/typhoon-agent.mjs register, then status",
+  });
+}
+
+if (command === "install") await install();
+if (command === "connect") connect();
+
+// Every other command needs the packages and the setup file.
+for (const pkg of ["starknet", "@starkware-libs/starknet-privacy-sdk"]) {
+  try {
+    await import(pkg);
+  } catch (error) {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+    notInstalled(`the skill's packages are not installed (${String(error.message).split("\n")[0]}). Run once: cd ${skillDir} && ${INSTALL}`);
+  }
+}
+if (!process.env.TYPHOON_VAULT) {
+  if (fs.existsSync(setupFile)) {
+    process.loadEnvFile(setupFile);
+  } else {
+    answer({
+      ok: false,
+      code: "NOT_CONNECTED",
+      reason: "no setup file yet: ask your human for it (tellHuman), then run: node scripts/typhoon-agent.mjs connect",
+      tellHuman: ASK_FOR_FILE,
+      final: true,
+    }, 1);
+  }
+}
+try {
+  await import("./cli.js");
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND" || !/Cannot find package/.test(String(error.message))) throw error;
+  notInstalled(`the skill's packages are not installed (${error.message.split("\n")[0]}). Run once: cd ${skillDir} && ${INSTALL}`);
+}

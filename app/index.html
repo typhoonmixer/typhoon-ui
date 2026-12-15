@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" class="light">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0a111e" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)" />
+    <meta name="description" content="Give your AI agent its own private account, with spending rules only you can change." />
+    <title>Typhoon — private payments for AI agents</title>
+    <script>
+      // The saved theme, before the first paint: no dark flash for people who chose light.
+      try {
+        var theme = localStorage.getItem("typhoon.theme") || "light"
+        if (theme === "system") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+        theme = theme === "dark" ? "dark" : "light"
+        document.documentElement.classList.remove("light", "dark")
+        document.documentElement.classList.add(theme)
+        document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
+          m.setAttribute("content", theme === "dark" ? "#0a111e" : "#f3f5f8")
+        })
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

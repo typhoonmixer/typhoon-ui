@@ -1,0 +1,335 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Typhoon design tokens — "eye of the storm": a calm instrument console.
+ * Navy and steel from the logo's swirl, its crimson eye kept for the few things that need the
+ * owner's eye (brand mark, focus, the current selection, attention). Mona Sans throughout: a touch
+ * wider for headings, normal width for UI; JetBrains Mono only for addresses and other raw values.
+ */
+@theme inline {
+  --font-sans: "Mona Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.625rem;
+
+  /* Mona Sans' semibold space is narrow (0.19em): keep tracking light so words never run together. */
+  --tracking-tight: -0.01em;
+  --tracking-tighter: -0.02em;
+
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-faint: var(--faint);
+  --color-steel: var(--steel);
+  --color-terminal: var(--terminal);
+  --color-terminal-foreground: var(--terminal-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-raised: var(--raised);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Light: mist page, paper surfaces, logo navy ink. */
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: #f3f5f8;
+  --foreground: #0f1a2c;
+  --card: #ffffff;
+  --card-foreground: #0f1a2c;
+  --raised: #ffffff;
+  --popover: #ffffff;
+  --popover-foreground: #0f1a2c;
+  --primary: #0f1a2c;
+  --primary-foreground: #f6f8fb;
+  --secondary: #e8edf3;
+  --secondary-foreground: #0f1a2c;
+  --muted: #eef2f6;
+  --muted-foreground: #4a5a70;
+  --faint: #56667d;
+  --accent: #e9eef4;
+  --accent-foreground: #0f1a2c;
+  --destructive: #b02a14;
+  --signal: #a12a55; /* the logo's eye */
+  --signal-foreground: #ffffff;
+  --steel: #3d5877; /* the logo's swirl */
+  --success: #15654c;
+  --success-foreground: #ffffff;
+  --warning: #7f4a05;
+  --warning-foreground: #ffffff;
+  --border: rgb(15 26 44 / 10%);
+  --input: rgb(15 26 44 / 18%);
+  --ring: rgb(161 42 85 / 50%);
+  --chart-1: #a12a55;
+  --chart-2: #3d5877;
+  --chart-3: #15654c;
+  --chart-4: #4a5a70;
+  --chart-5: #9aa9bd;
+  --terminal: #0f1a2c;
+  --terminal-foreground: #e7edf5;
+  --sidebar: #ebeff4;
+  --sidebar-foreground: #33445c;
+  --sidebar-primary: #0f1a2c;
+  --sidebar-primary-foreground: #f6f8fb;
+  --sidebar-accent: #dde4ed;
+  --sidebar-accent-foreground: #0f1a2c;
+  --sidebar-border: rgb(15 26 44 / 8%);
+  --sidebar-ring: rgb(161 42 85 / 50%);
+  --shadow-panel: 0 0 0 1px var(--border), 0 1px 2px rgb(15 26 44 / 5%), 0 2px 6px -2px rgb(15 26 44 / 5%);
+  --shadow-float: 0 0 0 1px var(--border), 0 12px 32px -12px rgb(15 26 44 / 22%);
+  /* Agent avatars: quiet hues that sit beside the brand without competing with the eye. */
+  --avatar-1: #3d5877;
+  --avatar-2: #15654c;
+  --avatar-3: #7f4a05;
+  --avatar-4: #5b4f9a;
+  --avatar-5: #185d7e;
+  --avatar-6: #7a4a2a;
+}
+
+/* Dark: storm ink, a deck one step up, cloud text. */
+.dark {
+  color-scheme: dark;
+  --background: #0a111e;
+  --foreground: #e7edf5;
+  --card: #0f1829;
+  --card-foreground: #e7edf5;
+  --raised: #131e32;
+  --popover: #141f33;
+  --popover-foreground: #e7edf5;
+  --primary: #e7edf5;
+  --primary-foreground: #0a111e;
+  --secondary: #16223a;
+  --secondary-foreground: #e7edf5;
+  --muted: #131d30;
+  --muted-foreground: #a2b1c6;
+  --faint: #7a8ba4;
+  --accent: #172338;
+  --accent-foreground: #e7edf5;
+  --destructive: #f47660;
+  --signal: #e35a84;
+  --signal-foreground: #16040b;
+  --steel: #8aa4c3;
+  --success: #5cc8a3;
+  --success-foreground: #04140e;
+  --warning: #f0b35b;
+  --warning-foreground: #1d1203;
+  --border: rgb(148 170 210 / 12%);
+  --input: rgb(148 170 210 / 20%);
+  --ring: rgb(227 90 132 / 55%);
+  --chart-1: #e35a84;
+  --chart-2: #8aa4c3;
+  --chart-3: #5cc8a3;
+  --chart-4: #55728e;
+  --chart-5: #384f68;
+  --terminal: #060b14;
+  --terminal-foreground: #e7edf5;
+  --sidebar: #080e19;
+  --sidebar-foreground: #a9b7ca;
+  --sidebar-primary: #e7edf5;
+  --sidebar-primary-foreground: #0a111e;
+  --sidebar-accent: #121c2e;
+  --sidebar-accent-foreground: #e7edf5;
+  --sidebar-border: rgb(148 170 210 / 9%);
+  --sidebar-ring: rgb(227 90 132 / 55%);
+  --shadow-panel: 0 0 0 1px var(--border), inset 0 1px 0 rgb(255 255 255 / 3%), 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-float: 0 0 0 1px var(--border), 0 18px 40px -16px rgb(0 0 0 / 70%);
+  --avatar-1: #8aa4c3;
+  --avatar-2: #5cc8a3;
+  --avatar-3: #f0b35b;
+  --avatar-4: #a99cf0;
+  --avatar-5: #6cc0ea;
+  --avatar-6: #e0a27a;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans antialiased;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+    /* Keyboard focus and in-page jumps stop clear of the sticky top bar and the phone save bar. */
+    scroll-padding-top: 4.5rem;
+    scroll-padding-bottom: 4.5rem;
+  }
+  /* No rubber-band bounce with a mouse or trackpad; touch keeps pull-to-refresh and swipe-back. */
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior-y: none;
+    }
+  }
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  [role="button"],
+  [role="option"],
+  [role="tab"] {
+    touch-action: manipulation;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  h1,
+  h2,
+  h3 {
+    font-stretch: 108%;
+    letter-spacing: -0.01em;
+    word-spacing: 0.06em;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-variant-ligatures: none;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--signal) 28%, transparent);
+  }
+}
+
+@layer utilities {
+  /* Headline voice: Mona Sans a little wider, set slightly tight. */
+  .display {
+    font-stretch: 112%;
+    font-weight: 640;
+    letter-spacing: -0.02em;
+    word-spacing: 0.05em;
+  }
+  .heading {
+    font-stretch: 108%;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    word-spacing: 0.06em;
+  }
+  /* Figures for amounts and counts. */
+  .num {
+    /* Mona Sans' tabular digits are its "code" set (footed 1, dotted 0): money reads better in its
+       own lining digits, and nothing here needs digits to line up in a column. */
+    font-variant-numeric: lining-nums proportional-nums;
+  }
+  /* The one surface: a panel on the page, with a hairline edge instead of a heavy border. */
+  .surface {
+    background: var(--card);
+    box-shadow: var(--shadow-panel);
+    border-radius: var(--radius-xl);
+  }
+  .shadow-float {
+    box-shadow: var(--shadow-float);
+  }
+  /* A faint survey grid, fading out: used once, behind the landing hero. */
+  .bg-grid {
+    background-image:
+      linear-gradient(to right, var(--border) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+    background-size: 40px 40px;
+    mask-image: radial-gradient(ellipse 70% 80% at 75% 45%, #000 10%, transparent 70%);
+  }
+}
+
+@keyframes storm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes storm-spin-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-storm {
+  animation: storm-spin 14s linear infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+.animate-storm-rev {
+  animation: storm-spin-rev 20s linear infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+.animate-storm-idle {
+  animation: storm-spin 32s linear infinite;
+}
+.animate-storm-rev-idle {
+  animation: storm-spin-rev 46s linear infinite;
+}
+.animate-rise {
+  animation: rise-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise {
+    animation: none;
+  }
+}
