@@ -20,6 +20,7 @@
     "@starknet-io/get-starknet": "^4.0.8",
     "@starkware-libs/starknet-privacy-sdk": "file:../skill/typhoon-agentic-wallet/vendor/starkware-libs-starknet-privacy-sdk-0.14.4-rc.2.tgz",
     "@tailwindcss/vite": "^4",
+    "@vercel/analytics": "^2.0.1",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "lucide-react": "^1.87.0",

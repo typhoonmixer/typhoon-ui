@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import "@fontsource-variable/mona-sans/wdth.css"
 import "@fontsource-variable/jetbrains-mono"
 import "./index.css"
+import { Analytics } from "@vercel/analytics/react"
 import { App } from "./App.tsx"
 import { ThemeProvider } from "@/components/theme-provider.tsx"
 import { Toaster } from "@/components/ui/sonner"
@@ -18,6 +19,7 @@ createRoot(document.getElementById("root")!).render(
           <App />
           <Toaster position="bottom-right" />
         </TyphoonProvider>
+        <Analytics />
       </TooltipProvider>
     </ThemeProvider>
   </StrictMode>
