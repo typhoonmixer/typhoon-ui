@@ -1,5 +1,5 @@
 // Built-in Typhoon deployments, keyed by the wallet's chain.
-// VITE_REGISTRY / VITE_POOL / VITE_RPC_URL may override the matching VITE_CHAIN_ID (dev only).
+// VITE_REGISTRY / VITE_POOL / VITE_RPC_URL apply to the chain named by VITE_CHAIN_ID; mainnet comes only from them.
 // The RPC URL is a fallback read node and is never shown in the UI.
 
 export type ChainId = "SN_SEPOLIA" | "SN_MAIN"
@@ -35,12 +35,8 @@ export const DEPLOYMENTS: Record<
       "0x7c20a0ac1afc55aebc3a8fd983b03dac6b99d70b20f3a8b572af97cf9c8e8c6",
     pool: "0x7027c51a213cf75e931c3bb99f8c2a9e0ed9d7831c0d47823f374e857dd2193",
   },
-  SN_MAIN: {
-    // Deployed 2026-12-15 on StarkWare's mainnet STRK20 pool (contracts/deployments/mainnet.json).
-    registry:
-      "0x107c33f8e335f9c279d568176276007a0f70bb9b33e1dfa57f2fca75a5d140d",
-    pool: "0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a",
-  },
+  // Mainnet: no address is built in. VITE_REGISTRY and VITE_POOL supply them (with VITE_CHAIN_ID=SN_MAIN).
+  SN_MAIN: null,
 }
 
 const LEGACY_KEY = SETTINGS_KEY
@@ -172,9 +168,6 @@ export function deploymentFor(chainId: string): NetworkConfig | null {
   return { chainId: id, registry, pool, rpcUrl }
 }
 
-/** Typhoon's production paymaster: used when VITE_PAYMASTER_URL is not set. */
-export const DEFAULT_PAYMASTER_URL = "https://typhoon-agentic-paymaster-psi.vercel.app"
-
 /** A localhost address is only meaningful in development: production builds ignore it. */
 function notLocal(url: string): string {
   if (!url) return ""
@@ -205,12 +198,11 @@ export function proverUrl(): string {
 
 /**
  * Typhoon's paymaster (VITE_PAYMASTER_URL, paymaster/ in this repository): it sends the owner's
- * key-signed calls so the wallet never does. Defaults to Typhoon's production paymaster, so the
- * built site and the agent's setup file carry it without any env var; VITE_PAYMASTER_URL overrides
- * it (a localhost value is ignored in production builds).
+ * key-signed calls so the wallet never does. Empty: the wallet sends them. A localhost value is
+ * ignored in production builds.
  */
 export function paymasterUrl(): string {
-  return notLocal(readEnv("VITE_PAYMASTER_URL")) || DEFAULT_PAYMASTER_URL
+  return notLocal(readEnv("VITE_PAYMASTER_URL"))
 }
 
 /**

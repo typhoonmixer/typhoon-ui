@@ -47,10 +47,8 @@ test("builtin deployments", () => {
     builtinDeployment(HEX_CHAIN_ID.SN_SEPOLIA)?.chainId,
     "SN_SEPOLIA"
   )
-  // Mainnet, deployed 2026-12-15 on StarkWare's STRK20 pool (contracts/deployments/mainnet.json).
-  const mainnet = builtinDeployment("SN_MAIN")
-  assert.equal(mainnet?.registry, "0x107c33f8e335f9c279d568176276007a0f70bb9b33e1dfa57f2fca75a5d140d")
-  assert.equal(mainnet?.pool, "0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a")
+  // Mainnet addresses are not built in: they come from VITE_REGISTRY / VITE_POOL.
+  assert.equal(builtinDeployment("SN_MAIN"), null)
   assert.equal(builtinDeployment(""), null)
   assert.equal(builtinDeployment("SN_DEVNET"), null)
 })
