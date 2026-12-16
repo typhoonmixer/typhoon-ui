@@ -1,6 +1,8 @@
 // Built-in Typhoon deployments, keyed by the wallet's chain.
-// VITE_REGISTRY / VITE_POOL / VITE_RPC_URL apply to the chain named by VITE_CHAIN_ID; mainnet comes only from them.
-// The RPC URL is a fallback read node and is never shown in the UI.
+// VITE_REGISTRY / VITE_POOL apply to the chain named by VITE_CHAIN_ID; mainnet comes only from them.
+// The RPC URL is a public fallback read node, built in per chain and never shown in the UI. There is
+// no VITE_RPC_URL: every VITE_* value is compiled into the public JavaScript bundle, so a private
+// node's API key there would be readable by every visitor.
 
 export type ChainId = "SN_SEPOLIA" | "SN_MAIN"
 
@@ -9,7 +11,7 @@ export interface NetworkConfig {
   chainId: string
   registry: string
   pool: string
-  /** Fallback read RPC for this chain. Never displayed. */
+  /** Public fallback read RPC for this chain (PUBLIC_RPC). Never displayed. */
   rpcUrl: string
 }
 
@@ -134,24 +136,46 @@ export function networkName(chainId: string): string {
   return "an unsupported network"
 }
 
+/**
+ * Public Starknet JSON-RPC 0.10 nodes, by chain: the app's fallback read node and the agent setup
+ * file's TYPHOON_RPC_URL. They serve storage proofs (starknet_getStorageProof), which the agent needs.
+ */
+export const PUBLIC_RPC: Record<ChainId, string> = {
+  SN_MAIN: "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
+  SN_SEPOLIA: "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+}
+
 export function builtinDeployment(chainId: string): NetworkConfig | null {
   const id = normalizeChainId(chainId)
   if (id !== "SN_SEPOLIA" && id !== "SN_MAIN") return null
   const d = DEPLOYMENTS[id]
   if (!d) return null
-  return { chainId: id, registry: d.registry, pool: d.pool, rpcUrl: "" }
+  return { chainId: id, registry: d.registry, pool: d.pool, rpcUrl: PUBLIC_RPC[id] }
+}
+
+/**
+ * The VITE_* settings the app reads, each named statically. Vite compiles only the values the code
+ * names into the bundle; a dynamic lookup on the env object would compile in every VITE_* variable
+ * of the build environment, secrets included. Outside Vite (node tests) there is no env: empty.
+ */
+function viteEnv(): Record<string, string | undefined> {
+  try {
+    return {
+      VITE_CHAIN_ID: import.meta.env.VITE_CHAIN_ID,
+      VITE_REGISTRY: import.meta.env.VITE_REGISTRY,
+      VITE_POOL: import.meta.env.VITE_POOL,
+      VITE_PROVER_URL: import.meta.env.VITE_PROVER_URL,
+      VITE_PAYMASTER_URL: import.meta.env.VITE_PAYMASTER_URL,
+      VITE_SCREENING_URL: import.meta.env.VITE_SCREENING_URL,
+    }
+  } catch {
+    return {}
+  }
 }
 
 function readEnv(name: string): string {
-  try {
-    const env = (
-      import.meta as ImportMeta & { env?: Record<string, string | undefined> }
-    ).env
-    const v = env?.[name]
-    return typeof v === "string" ? v.trim() : ""
-  } catch {
-    return ""
-  }
+  const v = viteEnv()[name]
+  return typeof v === "string" ? v.trim() : ""
 }
 
 /** Deployment for a chain, with optional Vite env overrides for the env's chain. */
@@ -163,17 +187,16 @@ export function deploymentFor(chainId: string): NetworkConfig | null {
   if (id !== envChain) return base
   const registry = readEnv("VITE_REGISTRY") || base?.registry || ""
   const pool = readEnv("VITE_POOL") || base?.pool || ""
-  const rpcUrl = readEnv("VITE_RPC_URL") || base?.rpcUrl || ""
   if (!registry) return null
-  return { chainId: id, registry, pool, rpcUrl }
+  return { chainId: id, registry, pool, rpcUrl: PUBLIC_RPC[id as ChainId] ?? "" }
 }
 
 /** A localhost address is only meaningful in development: production builds ignore it. */
 function notLocal(url: string): string {
   if (!url) return ""
-  let prod = false
+  let prod: boolean
   try {
-    prod = !!(import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD
+    prod = !!import.meta.env.PROD
   } catch {
     prod = false
   }

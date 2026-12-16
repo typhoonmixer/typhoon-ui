@@ -1,5 +1,5 @@
 import { hex } from "./format.ts"
-import { normalizeChainId, paymasterUrl, type NetworkConfig } from "./deployments.ts"
+import { PUBLIC_RPC, normalizeChainId, paymasterUrl, type ChainId, type NetworkConfig } from "./deployments.ts"
 
 /** The agent identity handed off: its vault signing key. */
 export interface HandoffAgent {
@@ -8,17 +8,11 @@ export interface HandoffAgent {
 }
 
 /**
- * The public Starknet JSON-RPC 0.10 node written to the setup file, by chain. The app's own
- * VITE_RPC_URL can carry a private API key, so it is never handed to the agent. The owner can
- * change TYPHOON_RPC_URL in the file later.
+ * The public node written to the setup file (PUBLIC_RPC): never a private one, which could carry an
+ * API key. The owner can change TYPHOON_RPC_URL in the file later.
  */
-const PUBLIC_RPC: Record<string, string> = {
-  SN_MAIN: "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
-  SN_SEPOLIA: "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
-}
-
 function publicRpcUrl(chainId: string): string {
-  return PUBLIC_RPC[normalizeChainId(chainId)] || "<a Starknet JSON-RPC endpoint>"
+  return PUBLIC_RPC[normalizeChainId(chainId) as ChainId] || "<a Starknet JSON-RPC endpoint>"
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   hexChainId,
   HEX_CHAIN_ID,
   normalizeChainId,
+  PUBLIC_RPC,
 } from "../src/lib/typhoon/deployments.ts"
 
 test("normalizeChainId accepts names and hex", () => {
@@ -42,7 +43,8 @@ test("builtin deployments", () => {
   assert.ok(sepolia)
   assert.equal(sepolia.registry, DEPLOYMENTS.SN_SEPOLIA!.registry)
   assert.equal(sepolia.pool, DEPLOYMENTS.SN_SEPOLIA!.pool)
-  assert.equal(sepolia.rpcUrl, "")
+  // The fallback read node is always the built-in public one: no private node is configurable.
+  assert.equal(sepolia.rpcUrl, PUBLIC_RPC.SN_SEPOLIA)
   assert.equal(
     builtinDeployment(HEX_CHAIN_ID.SN_SEPOLIA)?.chainId,
     "SN_SEPOLIA"
@@ -51,4 +53,19 @@ test("builtin deployments", () => {
   assert.equal(builtinDeployment("SN_MAIN"), null)
   assert.equal(builtinDeployment(""), null)
   assert.equal(builtinDeployment("SN_DEVNET"), null)
+})
+
+test("no VITE_* value can carry a secret into the public bundle", async () => {
+  // Vite compiles every VITE_* variable into the bundle when the code touches the env object as a
+  // whole, and each one it names. So: only import.meta.env.<NAME> (or import.meta.url), no RPC URL.
+  const { readFile, readdir } = await import("node:fs/promises")
+  const dir = new URL("../src/", import.meta.url)
+  const files = (await readdir(dir, { recursive: true })).filter((f) => /\.tsx?$/.test(f))
+  for (const f of files) {
+    const src = await readFile(new URL(f, dir), "utf8")
+    for (const m of src.matchAll(/import\s*\.\s*meta\b[\s\S]{0,40}/g)) {
+      assert.match(m[0], /^import\.meta\.(env\.[A-Z_][A-Z0-9_]*\b|url\b)/, `${f}: ${m[0].split("\n")[0]}`)
+    }
+    assert.doesNotMatch(src, /env\.VITE_RPC_URL|"VITE_RPC_URL"/, `${f} reads VITE_RPC_URL`)
+  }
 })

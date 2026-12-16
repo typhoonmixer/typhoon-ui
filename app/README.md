@@ -17,7 +17,7 @@ npm test           # units
 
 The app follows the connected wallet's Starknet network. Contract addresses are built in per chain
 (see `src/lib/typhoon/deployments.ts`). `.env` may override those for development (`VITE_REGISTRY`,
-`VITE_POOL`); `VITE_RPC_URL` is only used as a fallback read node when the wallet has no provider.
+`VITE_POOL`). There is no RPC setting: the app reads through the wallet's node, else a built-in public node. Every `VITE_*` value is compiled into the public bundle, so never put a secret (such as an RPC API key) in one.
 
 ## Layout
 
