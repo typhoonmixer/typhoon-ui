@@ -141,8 +141,8 @@ export function networkName(chainId: string): string {
  * file's TYPHOON_RPC_URL. They serve storage proofs (starknet_getStorageProof), which the agent needs.
  */
 export const PUBLIC_RPC: Record<ChainId, string> = {
-  SN_MAIN: "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
-  SN_SEPOLIA: "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+  SN_MAIN: "https://starknet-rpc.publicnode.com",
+  SN_SEPOLIA: "https://starknet-sepolia-rpc.publicnode.com",
 }
 
 export function builtinDeployment(chainId: string): NetworkConfig | null {
