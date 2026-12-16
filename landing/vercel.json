@@ -13,7 +13,7 @@
       "destination": "/app/index.html"
     },
     {
-      "source": "/((?!assets/|app/|app$|.*\\..*).*)",
+      "source": "/((?!api/|assets/|app/|app$|.*\\..*).*)",
       "destination": "/index.html"
     }
   ]

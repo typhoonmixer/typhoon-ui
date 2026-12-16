@@ -81,6 +81,7 @@ import { findKnownToken, networkProtocols } from "./networks"
 import { decodeCairoString, parseDecimals } from "./token"
 import { navigate, parsePage } from "@/lib/router"
 import { handoffEnv } from "./handoff"
+import { readProvider } from "./rpc"
 import { SEED_PREFIX, readSeed, writeSeed } from "./saved-seed"
 import { type ReceiptEvent, savedGuardrailsFor } from "./receipts"
 
@@ -588,11 +589,15 @@ function isProvider(x: unknown): x is ProviderInterface {
   )
 }
 
-/** Provider to hand WalletAccount.connect, preferring the wallet's own node. */
+/**
+ * Provider to hand WalletAccount.connect: the app's own read node. A wallet's built-in node is
+ * often a rate-limited public one; it is used only when the app has none for this chain.
+ */
 function connectProvider(
   wallet: WalletLike | undefined,
   rpcUrl: string
 ): ProviderInterface | { nodeUrl: string } | undefined {
+  if (rpcUrl) return readProvider(rpcUrl)
   if (wallet && isProvider(wallet.provider)) return wallet.provider
   if (
     wallet &&
@@ -603,14 +608,13 @@ function connectProvider(
     const nodeUrl = (wallet.provider as { nodeUrl?: unknown }).nodeUrl
     if (typeof nodeUrl === "string" && nodeUrl) return { nodeUrl }
   }
-  if (rpcUrl) return new RpcProvider({ nodeUrl: rpcUrl })
   return undefined
 }
 
 function rpc(): RpcProvider {
   if (session.account) return session.account.provider
   if (session.readProvider) return session.readProvider
-  if (settings.rpcUrl) return new RpcProvider({ nodeUrl: settings.rpcUrl })
+  if (settings.rpcUrl) return readProvider(settings.rpcUrl)
   throw new Error("Typhoon can’t reach Starknet on this network right now")
 }
 

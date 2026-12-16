@@ -39,6 +39,7 @@ import {
   type AgentFee,
 } from "./core/index.ts"
 import { PaymasterProofProvider, settle } from "./paymaster.ts"
+import { readProvider } from "./rpc.ts"
 import {
   Contract,
   RpcProvider,
@@ -418,10 +419,7 @@ async function proveAndSettle(
         new Contract({
           abi: PrivacyPoolABI,
           address: h(p.pool),
-          providerOrAccount: new RpcProvider({
-            nodeUrl: p.rpcUrl,
-            blockIdentifier: block,
-          }),
+          providerOrAccount: readProvider(p.rpcUrl, { blockIdentifier: block }),
         }).typedv2(PrivacyPoolABI)
       ),
       { rateLimit: { concurrency: 4 } }
@@ -478,7 +476,7 @@ export async function privateBalances(p: {
       new Contract({
         abi: PrivacyPoolABI,
         address: h(p.pool),
-        providerOrAccount: new RpcProvider({ nodeUrl: p.rpcUrl }),
+        providerOrAccount: readProvider(p.rpcUrl),
       }).typedv2(PrivacyPoolABI)
     ),
     { rateLimit: { concurrency: 4 } }

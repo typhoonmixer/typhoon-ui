@@ -188,7 +188,22 @@ export function deploymentFor(chainId: string): NetworkConfig | null {
   const registry = readEnv("VITE_REGISTRY") || base?.registry || ""
   const pool = readEnv("VITE_POOL") || base?.pool || ""
   if (!registry) return null
-  return { chainId: id, registry, pool, rpcUrl: PUBLIC_RPC[id as ChainId] ?? "" }
+  return { chainId: id, registry, pool, rpcUrl: appRpcUrl() || (PUBLIC_RPC[id as ChainId] ?? "") }
+}
+
+/**
+ * The deployed app's own read node for the env's chain: /api/rpc (landing/api/rpc.js) forwards
+ * read calls to the private node kept in the server environment. Empty outside a production build.
+ */
+function appRpcUrl(): string {
+  let prod: boolean
+  try {
+    prod = !!import.meta.env.PROD
+  } catch {
+    return ""
+  }
+  if (!prod || typeof location === "undefined") return ""
+  return location.origin + "/api/rpc"
 }
 
 /** A localhost address is only meaningful in development: production builds ignore it. */
