@@ -1,10 +1,24 @@
-import { hex } from "./format"
-import { paymasterUrl, type NetworkConfig } from "./deployments"
+import { hex } from "./format.ts"
+import { normalizeChainId, paymasterUrl, type NetworkConfig } from "./deployments.ts"
 
 /** The agent identity handed off: its vault signing key. */
 export interface HandoffAgent {
   agentIndex: bigint
   agentPrivateKey: bigint
+}
+
+/**
+ * The public Starknet JSON-RPC 0.10 node written to the setup file, by chain. The app's own
+ * VITE_RPC_URL can carry a private API key, so it is never handed to the agent. The owner can
+ * change TYPHOON_RPC_URL in the file later.
+ */
+const PUBLIC_RPC: Record<string, string> = {
+  SN_MAIN: "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
+  SN_SEPOLIA: "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+}
+
+function publicRpcUrl(chainId: string): string {
+  return PUBLIC_RPC[normalizeChainId(chainId)] || "<a Starknet JSON-RPC endpoint>"
 }
 
 /**
@@ -32,7 +46,8 @@ export function handoffEnv(
     "# The keys below are derived from your wallet's signature. Your agent stores and uses them;",
     "# if this file is lost, open Typhoon > Agents, choose this agent, click \"Download setup file\" and sign.",
     "# Your agent picks this file up by itself (typhoon-agentic-wallet skill: connect); never paste it in a chat.",
-    `TYPHOON_RPC_URL=${settings.rpcUrl || "<a Starknet JSON-RPC endpoint>"}`,
+    "# A public Starknet node (JSON-RPC 0.10). You can replace it with your own node's URL.",
+    `TYPHOON_RPC_URL=${publicRpcUrl(settings.chainId)}`,
     `TYPHOON_CHAIN_ID=${settings.chainId}`,
     `TYPHOON_REGISTRY=${settings.registry}`,
     `TYPHOON_POOL=${settings.pool}`,

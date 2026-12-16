@@ -14,3 +14,17 @@ test("the setup file is named typhoon-setup-<agent name>.env, as the skill looks
     assert.match(setupFileName(name), /^typhoon-setup[\w-]*\.env$/)
   }
 })
+
+test("the setup file never carries the app's own RPC URL: it gets a public node per chain", async () => {
+  const { handoffEnv } = await import("../src/lib/typhoon/handoff.ts")
+  const secretRpc = "https://starknet-mainnet.example.com/v2/PRIVATE_API_KEY"
+  const agent = { agentIndex: 0n, agentPrivateKey: 0x123n }
+  for (const [chainId, publicRpc] of [
+    ["0x534e5f4d41494e", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"],
+    ["SN_SEPOLIA", "https://api.zan.top/public/starknet-sepolia/rpc/v0_10"],
+  ]) {
+    const env = handoffEnv({ chainId, registry: "0x1", pool: "0x2", rpcUrl: secretRpc }, 0x3n, 0x4n, agent)
+    assert.ok(!env.includes("PRIVATE_API_KEY"), "the app's RPC key leaked into the setup file")
+    assert.match(env, new RegExp(`^TYPHOON_RPC_URL=${publicRpc.replace(/[.]/g, "\\.")}$`, "m"))
+  }
+})
