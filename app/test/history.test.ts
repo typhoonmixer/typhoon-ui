@@ -7,6 +7,7 @@ const POOL = 0x7027n
 const ADAPTER = 0x3fden
 const USD = 0x435an
 const BTC = 0x22dfn
+const STRK_FEE = 0x4718n
 const hex = (x: bigint | string) => (typeof x === "string" ? x : `0x${x.toString(16)}`)
 const ev = (from: bigint, ...keys: (bigint | string)[]) => ({ from_address: hex(from), keys: keys.map(hex) })
 const WITHDRAWAL = hash.getSelectorFromName("Withdrawal")
@@ -33,4 +34,17 @@ test("a withdrawal to a known adapter is app use, to another address a wallet pa
     kind: "private",
     back: [],
   })
+})
+
+test("Typhoon's fee (a Withdrawal to the registry) never makes a payment look like a withdrawal", () => {
+  const adapters = new Set([ADAPTER])
+  const REGISTRY = 0x107c33n
+  const fees = new Set([REGISTRY])
+  assert.deepEqual(classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE)] }, POOL, adapters, fees), { kind: "private", back: [] })
+  assert.deepEqual(classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE), ev(POOL, WITHDRAWAL, 0x447fn, USD)] }, POOL, adapters, fees), {
+    kind: "wallet",
+    to: 0x447fn,
+    back: [],
+  })
+  assert.deepEqual(classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE), ev(POOL, WITHDRAWAL, ADAPTER, USD)] }, POOL, adapters, fees).kind, "app")
 })

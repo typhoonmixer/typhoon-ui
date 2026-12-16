@@ -9,7 +9,8 @@ import { type RpcProvider, hash, num } from "starknet"
  * The record's `lastBlock` is the block the transaction was proven at, so the transaction is the
  * one, a few blocks later, whose `StateAdvanced` carries that slot id. Its receipt then says what
  * it did: a pool `Withdrawal` to a known app adapter is an app interaction, a `Withdrawal` to any
- * other address is a withdrawal, and no `Withdrawal` is a private payment.
+ * other address but the registry (Typhoon's fee, in every transaction) is a withdrawal, and no
+ * other `Withdrawal` is a private payment.
  * Amounts are the differences between consecutive records (the running totals per token).
  */
 
@@ -58,11 +59,16 @@ interface ReceiptLike {
   events: readonly { from_address: string; keys: readonly string[] }[]
 }
 
-/** What a transaction's receipt says the agent did. */
+/**
+ * What a transaction's receipt says the agent did. `feeRecipients`: where Typhoon's agent fee is
+ * withdrawn to (the registry): that `Withdrawal` is the fee every agent transaction pays, never the
+ * agent's own withdrawal.
+ */
 export function classify(
   receipt: ReceiptLike,
   pool: bigint,
-  adapters: ReadonlySet<bigint>
+  adapters: ReadonlySet<bigint>,
+  feeRecipients: ReadonlySet<bigint> = new Set()
 ): Pick<AgentTx, "kind" | "to" | "adapter" | "back"> {
   let to: bigint | undefined
   let adapter: bigint | undefined
@@ -72,6 +78,7 @@ export function classify(
     const sel = BigInt(e.keys[0])
     if (sel === WITHDRAWAL) {
       const recipient = BigInt(e.keys[1])
+      if (feeRecipients.has(recipient)) continue
       if (adapters.has(recipient)) adapter ??= recipient
       else to ??= recipient
     } else if (sel === OPEN_NOTE_CREATED) {
@@ -132,7 +139,7 @@ export async function readAgentTxs(p: {
         ])
         return {
           ...base,
-          ...classify(receipt as unknown as ReceiptLike, p.pool, p.adapters),
+          ...classify(receipt as unknown as ReceiptLike, p.pool, p.adapters, new Set([p.registry])),
           hash: hit.transaction_hash,
           block: hit.block_number ?? proven,
           time: block && "timestamp" in block ? Number(block.timestamp) : undefined,
