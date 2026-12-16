@@ -463,13 +463,69 @@ function forgetViewCache(owner: bigint): void {
   }
 }
 
-/** Forgets this wallet's saved keys on every chain. */
+/**
+ * The connect signature (its r and s, what every key of the owner's agents is derived from),
+ * saved in this browser per wallet, chain and registry, so a reload re-derives every key without
+ * asking to sign again. Disconnect forgets it.
+ */
+const SEED_PREFIX = "typhoon.seed."
+
+function seedKey(owner: bigint): string {
+  return SEED_PREFIX + normalizeChainId(settings.chainId) + "." + paddedAddress(owner)
+}
+
+/** The signature saved for this wallet on this chain and registry, or nothing. */
+function readSavedSeed(owner: bigint): KeySeed | undefined {
+  if (!settings.registry) return undefined
+  const key = seedKey(owner)
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return undefined
+    try {
+      const saved = JSON.parse(raw)
+      if (saved?.v !== 1 || saved.owner !== paddedAddress(owner) || BigInt(saved.registry) !== BigInt(settings.registry))
+        throw new Error("unusable")
+      return { r: BigInt(saved.r), s: BigInt(saved.s) }
+    } catch {
+      localStorage.removeItem(key)
+      return undefined
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function saveSeed(owner: bigint, seed: KeySeed): void {
+  if (!settings.registry) return
+  try {
+    localStorage.setItem(
+      seedKey(owner),
+      JSON.stringify({
+        v: 1,
+        owner: paddedAddress(owner),
+        registry: "0x" + BigInt(settings.registry).toString(16),
+        r: "0x" + seed.r.toString(16),
+        s: "0x" + seed.s.toString(16),
+      })
+    )
+  } catch {
+    // Blocked storage: the signature is asked again after a reload.
+  }
+}
+
+/** The connect signature for this tab, saved in this browser for the connected wallet. */
+function rememberSeed(seed: KeySeed): void {
+  session.seed = seed
+  if (session.owner !== undefined) saveSeed(session.owner, seed)
+}
+
+/** Forgets this wallet's saved keys and signature on every chain. */
 function forgetViewKeys(owner: bigint): void {
   try {
     const suffix = "." + paddedAddress(owner)
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i)
-      if (k && k.startsWith(VIEW_KEYS_PREFIX) && k.endsWith(suffix)) localStorage.removeItem(k)
+      if (k && (k.startsWith(VIEW_KEYS_PREFIX) || k.startsWith(SEED_PREFIX)) && k.endsWith(suffix)) localStorage.removeItem(k)
     }
   } catch {
     // Ignore.
@@ -938,8 +994,10 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       // Each is found from its owner key, derived from the connect signature: nothing on-chain
       // names the wallet, so without that signature there is nothing to list.
       const owner = session.owner
+      // The signature saved in this browser at connect: every key is derived from it again.
+      if (!session.seed) session.seed = readSavedSeed(owner)
       const seed = session.seed
-      // Without a signature in this tab, the keys this browser saved for the wallet open the agents.
+      // Without a signature, the viewing keys this browser saved for the wallet open the agents.
       session.viewCache = seed ? undefined : readViewCache(owner)
       const view = session.viewCache
       if (!seed && !view) {
@@ -1294,7 +1352,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       if (session.owner !== owner) throw new Error("your wallet switched accounts. Nothing was changed.")
       const found = await reader().getVault(ownerKeysFromSeed(forVault(signature, index)).ownerPublicKey)
       if (found !== vault) throw new Error("this signature doesn’t open that agent. Use the wallet that created it.")
-      session.seed = signature
+      rememberSeed(signature)
       openSelected()
       force()
     }
@@ -1339,7 +1397,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     if (!signature) return undefined
     const seed = forVault(signature, index)
     assertSeedMatchesVault(seed, session.info!.viewingPublicKey)
-    session.seed = signature
+    rememberSeed(signature)
     session.viewingKey = viewingKeyFromSeed(seed)
     return seed
   }
@@ -1377,7 +1435,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     try {
       const signature = await signVaultKeySeed(account, keysContext())
       if (session.owner !== owner) return
-      session.seed = signature
+      rememberSeed(signature)
       setLoading(true)
       try {
         await refresh()
@@ -1690,7 +1748,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
         step({ step: "wallet-keys" })
         seed = await signVaultKeySeed(session.account, keysContext())
         if (session.owner !== owner) return
-        session.seed = seed
+        rememberSeed(seed)
       }
       const opened = seed
       // The next free number, read fresh: the first owner key with no vault yet (the registry
@@ -1765,7 +1823,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       )
       if (!ok) return fail(sendError)
       created = true
-      session.seed = seed
+      rememberSeed(seed)
       saveVaultName(index, name)
       writeStored("selected", index)
       session.vaultIndex = index
