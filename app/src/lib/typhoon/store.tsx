@@ -180,6 +180,8 @@ interface Session {
   balances?: AgentBalance[]
   /** True when the private balance couldn't be read. */
   balancesFailed?: boolean
+  /** Typhoon's fee per agent transaction, in STRK base units (the registry's `get_agent_fee`). */
+  agentFee?: bigint
   /**
    * What the agent has used of its guardrails and what's left, as of the latest block: the saved
    * guardrails applied to its latest spend record (both decrypted with the viewing key).
@@ -1073,6 +1075,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           : undefined
         await showSavedGuardrails()
         if (session.viewingKey) void readBalances()
+        void readAgentFee()
         if (session.viewingKey) void readLimits().then(() => readHistory())
       }
       force()
@@ -1505,6 +1508,17 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       session.guardrailsShown = saved
     } catch {
       // Not readable with this key: the page keeps a fresh draft.
+    }
+  }
+
+  /** Typhoon's fee per agent transaction, read once: the funding page shows the STRK added for it. */
+  async function readAgentFee(): Promise<void> {
+    if (session.agentFee !== undefined || !settings.registry) return
+    try {
+      session.agentFee = (await getAgentFee(rpc(), settings.registry)).amount
+      force()
+    } catch {
+      // Shown without the exact amount until the next refresh.
     }
   }
 

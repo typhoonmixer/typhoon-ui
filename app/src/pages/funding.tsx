@@ -21,7 +21,9 @@ import { RequireVault } from "@/components/typhoon/gate"
 import { PageHeader, Section, Steps } from "@/components/typhoon/layout"
 import { RefreshButton } from "@/components/typhoon/refresh-button"
 import { type FundingMethod, fundingHash, parseFundingMethod } from "@/lib/router"
-import type { FundStep } from "@/lib/typhoon/fund"
+import { feeTopUp, type FundStep } from "@/lib/typhoon/fund"
+import { STRK_TOKEN } from "@/lib/typhoon/core/keys"
+import { formatUnits, parseUnits } from "@/lib/units"
 import { formatAmount, hex } from "@/lib/typhoon/format"
 import { knownTokens } from "@/lib/typhoon/networks"
 import { useTyphoon } from "@/lib/typhoon/store"
@@ -238,8 +240,33 @@ function DepositPanel({ busy }: { busy: boolean }) {
         <AlertDescription>There are no tokens to deposit on this network yet.</AlertDescription>
       </Alert>
     )
-  const over = have !== undefined && amount.trim() !== "" && Number(amount) > Number(have)
   const empty = amount.trim() === "" || Number(amount) === 0
+  // The STRK that goes along for the agent's own fees when it holds too little (fund.ts feeTopUp),
+  // shown before the owner approves. Unknown until the fee and the agent's balance are read.
+  const strk = BigInt(STRK_TOKEN)
+  const isStrk = token?.address === strk
+  let added: bigint | undefined
+  try {
+    added = token && !empty ? parseUnits(amount.trim(), isStrk ? 18 : (token.decimals ?? 18)) : undefined
+  } catch {
+    added = undefined
+  }
+  const heldStrk =
+    registration === "off"
+      ? 0n
+      : t.session.balances !== undefined
+        ? (t.session.balances.find((b) => b.token === strk)?.amount ?? 0n)
+        : undefined
+  const extraStrk =
+    t.session.agentFee !== undefined && heldStrk !== undefined && added !== undefined
+      ? feeTopUp(heldStrk + (isStrk ? added : 0n), t.session.agentFee)
+      : undefined
+  const strkText = (v: bigint) => formatAmount(formatUnits(v, 18))
+  const totalStrk = isStrk && added !== undefined && extraStrk !== undefined ? added + extraStrk : undefined
+  const over =
+    have !== undefined &&
+    amount.trim() !== "" &&
+    Number(totalStrk !== undefined ? formatUnits(totalStrk, 18) : amount) > Number(have)
   const running = funding?.state === "running"
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
@@ -312,6 +339,18 @@ function DepositPanel({ busy }: { busy: boolean }) {
       <p id="fund-amount-hint" className={cn("-mt-2 text-[0.8125rem] text-destructive", !over && "sr-only")}>
         {over ? `You have only ${formatAmount(have)}\u00a0${symbol}.` : `Enter how much ${symbol} to send.`}
       </p>
+      {extraStrk !== undefined && extraStrk > 0n && (
+        <Alert data-testid="fee-top-up">
+          <WalletIcon />
+          <AlertDescription>
+            {t.vaultLabel} has too little STRK to pay its own fees, so {strkText(extraStrk)}&nbsp;STRK more goes with this deposit
+            {totalStrk !== undefined
+              ? `: ${strkText(totalStrk)}\u00a0STRK leaves your wallet in total.`
+              : `, besides your ${amount.trim()}\u00a0${symbol}.`}{" "}
+            It stays in {t.vaultLabel}’s balance and pays Typhoon’s {strkText(t.session.agentFee!)}&nbsp;STRK fee for this deposit and its next few moves.
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="flex flex-col gap-2.5">
         <Button
           size="lg"
@@ -320,11 +359,17 @@ function DepositPanel({ busy }: { busy: boolean }) {
           onClick={() => token && void t.fundAgent(token.address, amount)}
         >
           {running && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" data-icon="inline-start" />}
-          {running ? "Adding funds…" : empty ? "Enter an amount" : `Add ${amount.trim()} ${symbol}`}
+          {running
+            ? "Adding funds…"
+            : empty
+              ? "Enter an amount"
+              : totalStrk !== undefined && extraStrk
+                ? `Add ${amount.trim()} ${symbol} (+${strkText(extraStrk)} for fees)`
+                : `Add ${amount.trim()} ${symbol}`}
         </Button>
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-          Your wallet asks you to approve once or twice. Each time you add funds, Typhoon takes its 9.5 STRK fee; when your agent is low on STRK for its fees, a few STRK are added.
+          Your wallet asks you to approve once or twice. Each time you add funds, Typhoon takes its 9.5 STRK fee from your agent’s balance; when your agent is low on STRK for its fees, the STRK added for them is shown above before you approve.
         </p>
         {registration === "off" && (
           <p className="text-center text-[0.8125rem] text-muted-foreground">
