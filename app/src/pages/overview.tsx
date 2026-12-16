@@ -631,14 +631,15 @@ function AgentStatusPanel() {
   const noAgent = info.agentPublicKey === 0n
   const guarded = Boolean(s.version)
   const privateOn = s.poolPublicKey !== undefined && s.poolPublicKey !== 0n
-  // The agent's private balance: the token it holds most of first (shown once its keys are open).
-  const top = s.balances?.[0]
+  // The agent's private balance, every token the same way, most held first (once its keys are open).
   const balance = s.balancesFailed
     ? "Couldn’t read"
     : s.balances === undefined
       ? undefined
-      : top
-        ? `${formatAmount(formatUnits(top.amount, top.decimals))}\u00a0${t.tokenName(`0x${top.token.toString(16)}`)}`
+      : s.balances.length > 0
+        ? s.balances
+            .map((b) => `${formatAmount(formatUnits(b.amount, b.decimals))}\u00a0${t.tokenName(`0x${b.token.toString(16)}`)}`)
+            .join(" · ")
         : "0"
   // Typhoon itself has stopped every agent's payments (the banner above says so): never "Allowed".
   const halted = Boolean(s.registryState?.agentsPaused)

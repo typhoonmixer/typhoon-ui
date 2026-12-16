@@ -159,20 +159,16 @@ function Balance() {
   } else if (rows.length === 0) {
     body = <p className="text-sm leading-relaxed text-muted-foreground">No funds yet. Add some so {name} can pay.</p>
   } else {
-    const [first, ...rest] = rows
+    // Every token the same way: amount, then its symbol, most held first.
     body = (
-      <div className="flex flex-col gap-3">
-        <span className="num heading text-[2rem] leading-10">
-          {amount(first)}
-          <span className="ml-1.5 text-base font-medium text-muted-foreground">{symbol(first.token)}</span>
-        </span>
-        {rest.length > 0 && (
-          <Ledger
-            className="border-t"
-            rows={rest.map((b) => [symbol(b.token), <span className="num">{amount(b)}</span>])}
-          />
-        )}
-      </div>
+      <ul className="flex flex-col gap-2" data-testid="balance-rows">
+        {rows.map((b) => (
+          <li key={b.token.toString()} className="num heading text-[2rem] leading-10">
+            {amount(b)}
+            <span className="ml-1.5 text-base font-medium text-muted-foreground">{symbol(b.token)}</span>
+          </li>
+        ))}
+      </ul>
     )
   }
 
