@@ -3,12 +3,16 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
+import { brambleWallet } from "./bramble-wallet.ts"
+
 // https://vite.dev/config/
 export default defineConfig({
   // On the Typhoon site the app lives at /app/: landing/vite.config.ts (dev) and landing/scripts/build-app.mjs
   // (production) run it with base "/app/". Run on its own here, it serves at the root.
   base: process.env.TYPHOON_APP_BASE || "/",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), brambleWallet()],
+  // get-starknet's bundle has no imports: served as is in development too, so brambleWallet() applies.
+  optimizeDeps: { exclude: ["@starknet-io/get-starknet"] },
   resolve: {
     alias: [
       { find: "@", replacement: resolve(import.meta.dirname, "./src") },
