@@ -81,6 +81,7 @@ import { findKnownToken, networkProtocols } from "./networks"
 import { decodeCairoString, parseDecimals } from "./token"
 import { navigate, parsePage } from "@/lib/router"
 import { handoffEnv } from "./handoff"
+import { SEED_PREFIX, readSeed, writeSeed } from "./saved-seed"
 import { type ReceiptEvent, savedGuardrailsFor } from "./receipts"
 
 forgetLegacySettings()
@@ -463,33 +464,11 @@ function forgetViewCache(owner: bigint): void {
   }
 }
 
-/**
- * The connect signature (its r and s, what every key of the owner's agents is derived from),
- * saved in this browser per wallet, chain and registry, so a reload re-derives every key without
- * asking to sign again. Disconnect forgets it.
- */
-const SEED_PREFIX = "typhoon.seed."
-
-function seedKey(owner: bigint): string {
-  return SEED_PREFIX + normalizeChainId(settings.chainId) + "." + paddedAddress(owner)
-}
-
-/** The signature saved for this wallet on this chain and registry, or nothing. */
+/** The connect signature saved in this browser (./saved-seed.ts) for this wallet, chain and registry. */
 function readSavedSeed(owner: bigint): KeySeed | undefined {
   if (!settings.registry) return undefined
-  const key = seedKey(owner)
   try {
-    const raw = localStorage.getItem(key)
-    if (raw === null) return undefined
-    try {
-      const saved = JSON.parse(raw)
-      if (saved?.v !== 1 || saved.owner !== paddedAddress(owner) || BigInt(saved.registry) !== BigInt(settings.registry))
-        throw new Error("unusable")
-      return { r: BigInt(saved.r), s: BigInt(saved.s) }
-    } catch {
-      localStorage.removeItem(key)
-      return undefined
-    }
+    return readSeed(localStorage, normalizeChainId(settings.chainId), settings.registry, owner)
   } catch {
     return undefined
   }
@@ -498,20 +477,14 @@ function readSavedSeed(owner: bigint): KeySeed | undefined {
 function saveSeed(owner: bigint, seed: KeySeed): void {
   if (!settings.registry) return
   try {
-    localStorage.setItem(
-      seedKey(owner),
-      JSON.stringify({
-        v: 1,
-        owner: paddedAddress(owner),
-        registry: "0x" + BigInt(settings.registry).toString(16),
-        r: "0x" + seed.r.toString(16),
-        s: "0x" + seed.s.toString(16),
-      })
-    )
+    writeSeed(localStorage, normalizeChainId(settings.chainId), settings.registry, owner, seed)
   } catch {
     // Blocked storage: the signature is asked again after a reload.
   }
 }
+
+/** Thrown when the signature saved in this browser isn't the one the wallet gives: it is dropped. */
+const SAVED_SEED_MISMATCH = "TY_SAVED_SIGNATURE_MISMATCH"
 
 /** The connect signature for this tab, saved in this browser for the connected wallet. */
 function rememberSeed(seed: KeySeed): void {
@@ -717,6 +690,8 @@ function createErrorText(e: unknown, created: boolean): string {
     return created
       ? "You cancelled the last approval in your wallet."
       : "Nothing was created: you cancelled in your wallet."
+  if (text.includes(SAVED_SEED_MISMATCH))
+    return "The signature saved in this browser didn’t match your wallet’s, so it was cleared. Nothing was created. Try again."
   if (/TY_NONDETERMINISTIC_SIGNATURE/.test(text))
     return "Your wallet signs differently each time, so it can’t hold an agent safely. Try another wallet."
   if (/TY_CREATION_FEE_UNPAID/.test(text))
@@ -1701,8 +1676,19 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
    */
   async function confirmSeed(signature: KeySeed): Promise<void> {
     const again = await signVaultKeySeed(session.account!, keysContext())
-    if (again.r !== signature.r || again.s !== signature.s)
+    if (again.r !== signature.r || again.s !== signature.s) {
+      // Never create from a signature the wallet doesn't give again. If it came from this
+      // browser's storage, it is dropped: the next try asks the wallet afresh (and checks again).
+      const owner = session.owner
+      const saved = owner === undefined ? undefined : readSavedSeed(owner)
+      if (owner !== undefined && saved && saved.r === signature.r && saved.s === signature.s) {
+        forgetViewKeys(owner)
+        session.seed = undefined
+        session.viewCache = undefined
+        throw new Error(SAVED_SEED_MISMATCH)
+      }
       throw new TyphoonError("TY_NONDETERMINISTIC_SIGNATURE")
+    }
   }
 
   /** The node's address, which the proof's pool reads go through. */
