@@ -266,7 +266,7 @@ function ExampleFeed() {
 const HOW_IT_WORKS: [string, string][] = [
   ["Add an agent", "Each agent gets its own account. Only your wallet controls it."],
   ["Set its guardrails", "How much it can spend, how often, and who it can pay. Change them any time."],
-  ["Connect your agent", "Tell it “install the skill typhoon-agentic-wallet”. It takes care of the rest."],
+  ["Connect your agent", "Tell it “install the skill typhoon-agentic-wallet from skills.sh”. It takes care of the rest."],
 ]
 
 const WHO_SEES: { who: string; rules: [boolean, string]; money: [boolean, string] }[] = [

@@ -20,8 +20,11 @@ import { useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
 /** The one thing the human ever does to set up an agent: say this to it. */
-export const SETUP_SENTENCE = "install the skill typhoon-agentic-wallet"
-const SKILL_AT = SETUP_SENTENCE.lastIndexOf(" ") + 1
+const SKILL_NAME = "typhoon-agentic-wallet"
+export const SETUP_SENTENCE = `install the skill ${SKILL_NAME} from skills.sh`
+const [BEFORE_SKILL, AFTER_SKILL] = SETUP_SENTENCE.split(SKILL_NAME)
+/** The same install, run by the owner in a terminal instead. */
+export const INSTALL_COMMAND = "npx skills add typhoonmixer/typhoon-agentic-wallet"
 
 /** The sentence as it will look in the owner's chat with their agent, with the agent about to reply. */
 function Hero() {
@@ -36,11 +39,12 @@ function Hero() {
       <div className="mx-6 mt-5 flex flex-col gap-3 rounded-xl border bg-muted/25 p-4 sm:mx-8 sm:p-5">
         <div className="flex items-end justify-end gap-2.5">
           <p className="max-w-[30rem] rounded-2xl rounded-br-md bg-primary px-4 py-3 text-lg leading-snug font-medium text-primary-foreground sm:text-xl">
-            {SETUP_SENTENCE.slice(0, SKILL_AT)}
+            {BEFORE_SKILL}
             {/* The skill's name never breaks at its hyphens. */}
             <span className="whitespace-nowrap" translate="no">
-              {SETUP_SENTENCE.slice(SKILL_AT)}
+              {SKILL_NAME}
             </span>
+            {AFTER_SKILL}
           </p>
           <span className="mb-1 text-xs text-muted-foreground">You</span>
         </div>
@@ -65,6 +69,23 @@ function Hero() {
           Send it the way you normally talk to your agent, in a chat or by voice. It works with AI agents that use skills, like
           Claude, Codex, Cursor and OpenClaw.
         </p>
+      </div>
+      <div className="flex flex-col gap-3 border-t px-6 py-5 sm:px-8">
+        <div className="flex flex-col gap-0.5">
+          <h3 className="text-sm font-medium">Or install it yourself from a terminal</h3>
+          <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+            Run this on the computer your agent uses, then tell your agent to set up Typhoon.
+          </p>
+        </div>
+        <div className="flex flex-col items-start gap-2">
+          <code
+            className="w-full overflow-x-auto rounded-lg border bg-muted/40 px-3 py-2 font-mono text-[0.8125rem] whitespace-nowrap"
+            translate="no"
+          >
+            {INSTALL_COMMAND}
+          </code>
+          <CopyButton value={INSTALL_COMMAND} label="Copy command" />
+        </div>
       </div>
     </Panel>
   )
