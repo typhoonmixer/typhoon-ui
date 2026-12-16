@@ -529,10 +529,12 @@ function AllAgents() {
           return (
             <li
               key={v.index}
+              // The whole row picks the agent (the Select button is its keyboard way in).
+              onClick={selected ? undefined : () => void switchTo(v.index)}
               className={cn(
                 "relative grid min-h-14 items-center gap-x-4 gap-y-1 border-b px-5 py-2.5 last:border-b-0",
                 cols,
-                selected && "bg-muted/40"
+                selected ? "bg-muted/40" : "cursor-pointer transition-colors hover:bg-muted/30"
               )}
             >
               {selected && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-signal" aria-hidden />}
@@ -569,7 +571,15 @@ function AllAgents() {
                     Selected
                   </span>
                 ) : (
-                  <Button variant="ghost" size="sm" onClick={() => void switchTo(v.index)} aria-label={`Select ${v.label}`}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void switchTo(v.index)
+                    }}
+                    aria-label={`Select ${v.label}`}
+                  >
                     Select
                   </Button>
                 )}
