@@ -20,8 +20,8 @@ test("the setup file never carries the app's own RPC URL: it gets a public node 
   const secretRpc = "https://starknet-mainnet.example.com/v2/PRIVATE_API_KEY"
   const agent = { agentIndex: 0n, agentPrivateKey: 0x123n }
   for (const [chainId, publicRpc] of [
-    ["0x534e5f4d41494e", "https://starknet-rpc.publicnode.com"],
-    ["SN_SEPOLIA", "https://starknet-sepolia-rpc.publicnode.com"],
+    ["0x534e5f4d41494e", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"],
+    ["SN_SEPOLIA", "https://api.zan.top/public/starknet-sepolia/rpc/v0_10"],
   ]) {
     const env = handoffEnv({ chainId, registry: "0x1", pool: "0x2", rpcUrl: secretRpc }, 0x3n, 0x4n, agent)
     assert.ok(!env.includes("PRIVATE_API_KEY"), "the app's RPC key leaked into the setup file")

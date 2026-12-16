@@ -138,11 +138,13 @@ export function networkName(chainId: string): string {
 
 /**
  * Public Starknet JSON-RPC 0.10 nodes, by chain: the app's fallback read node and the agent setup
- * file's TYPHOON_RPC_URL. They serve storage proofs (starknet_getStorageProof), which the agent needs.
+ * file's TYPHOON_RPC_URL. They serve storage proofs (starknet_getStorageProof) at the proving block
+ * (latest - 10), which the agent's prover needs; publicnode.com serves them only at latest. zan limits
+ * bursts: the skill retries refused reads and paces its prover through a local relay.
  */
 export const PUBLIC_RPC: Record<ChainId, string> = {
-  SN_MAIN: "https://starknet-rpc.publicnode.com",
-  SN_SEPOLIA: "https://starknet-sepolia-rpc.publicnode.com",
+  SN_MAIN: "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
+  SN_SEPOLIA: "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
 }
 
 export function builtinDeployment(chainId: string): NetworkConfig | null {
