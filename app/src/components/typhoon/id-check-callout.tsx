@@ -4,7 +4,7 @@ import { CheckIcon, ShieldCheckIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/typhoon/copy-button"
-import { idCheckExplanation, idCheckPrompt } from "@/lib/typhoon/core/index.ts"
+import { idCheckExplanation, idCheckHeading, idCheckPrompt } from "@/lib/typhoon/core/index.ts"
 import { type AddressLike, idCheckStorageKey, useLasoIdVerified } from "@/lib/typhoon/id-check-storage"
 
 const quietButton = "h-auto px-0 text-xs font-normal text-muted-foreground hover:text-foreground"
@@ -33,6 +33,7 @@ export function IdCheckCallout({
 }) {
   const prompt = idCheckPrompt(kind)
   const why = idCheckExplanation(kind, agentName)
+  const heading = idCheckHeading(kind) ?? "One-time ID check with Laso"
   const { verified, stored, markVerified, clearVerified } = useLasoIdVerified(
     vaultAddress,
     serviceWalletAddress,
@@ -48,7 +49,7 @@ export function IdCheckCallout({
       <div className="flex items-start gap-2.5">
         <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="text-sm font-medium">One-time ID check with Laso</p>
+          <p className="text-sm font-medium">{heading}</p>
           <p className="text-[0.8125rem] leading-relaxed text-foreground/80">{why}</p>
         </div>
       </div>
@@ -84,7 +85,7 @@ export function IdCheckCallout({
         {showInstructions && (
           <div
             role="note"
-            aria-label="One-time ID check with Laso"
+            aria-label={heading}
             className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3.5"
           >
             {instructions}
@@ -113,14 +114,14 @@ export function IdCheckCallout({
   return (
     <div
       role="note"
-      aria-label="One-time ID check with Laso"
+      aria-label={heading}
       className="flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/[0.07] p-3.5"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 items-start gap-2.5">
           <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
           <div className="flex min-w-0 flex-col gap-1">
-            <p className="text-sm font-medium">One-time ID check with Laso</p>
+            <p className="text-sm font-medium">{heading}</p>
             <p className="text-[0.8125rem] leading-relaxed text-foreground/80">{why}</p>
           </div>
         </div>

@@ -180,13 +180,30 @@ export const ID_CHECK_NOTE = `${joinNames(NO_ID_CHECK_SERVICES)} need no ID chec
 
 /**
  * What the owner asks the agent to get the one-time Laso ID check link for a service, e.g.
- * "Give me my Laso ID check link for Subscriptions". Undefined for services that need no ID check.
+ * "Give me my Laso ID check link for Venmo and PayPal". Subscriptions needs a one-time Laso setup
+ * (identity, card issuer, terms), so its message asks for the whole setup. Undefined for services
+ * that need no ID check.
  * Only the agent can make the link: Laso signs the owner in as that service's wallet, and only the
  * agent holds its key.
  */
 export function idCheckPrompt(kind: number): string | undefined {
   const info = serviceByKind(kind);
-  return info?.needsIdCheck ? `Give me my Laso ID check link for ${info.name}` : undefined;
+  if (!info?.needsIdCheck) return undefined;
+  return info.kind === SERVICE_KIND.SUBSCRIPTIONS
+    ? `Help me finish my one-time Laso setup for ${info.name}`
+    : `Give me my Laso ID check link for ${info.name}`;
+}
+
+/**
+ * The heading of the note inside a service's card: "One-time Laso setup" for Subscriptions, whose
+ * reloadable card needs the identity check, the card issuer linked, and the terms accepted;
+ * "One-time ID check with Laso" for the other services that need the ID check. Undefined for
+ * services that need no ID check.
+ */
+export function idCheckHeading(kind: number): string | undefined {
+  const info = serviceByKind(kind);
+  if (!info?.needsIdCheck) return undefined;
+  return info.kind === SERVICE_KIND.SUBSCRIPTIONS ? "One-time Laso setup" : "One-time ID check with Laso";
 }
 
 /** Why the ID check is needed for this service, and how the owner starts it. */
@@ -194,6 +211,8 @@ export function idCheckExplanation(kind: number, agentName: string): string | un
   const info = serviceByKind(kind);
   if (!info?.needsIdCheck) return undefined;
   const who = agentName.trim() || "your agent";
+  if (info.kind === SERVICE_KIND.SUBSCRIPTIONS)
+    return `Before Subscriptions can be funded, it needs a one-time Laso setup with three steps: verify your identity, link the card issuer, and share your verification and accept the terms in Laso. This service’s wallet is its own Laso account, and only ${who} can sign in to it, so ${who} starts your setup links and guides you through each step. Copy the message below and send it to ${who}.`;
   return `Laso needs to verify your identity once before it can be used for ${info.name}. This service’s wallet is its own Laso account, and only ${who} holds its key to sign in, so ${who} creates your one-time verification link. Copy the message below and send it to ${who}.`;
 }
 
