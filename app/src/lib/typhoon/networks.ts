@@ -155,6 +155,33 @@ const MAINNET_TOKENS: readonly KnownToken[] = (() => {
   return out
 })()
 
+/**
+ * Mainnet tokens with a live Ekubo depth pool against USDC that the list above does not name yet.
+ * Their decimals are read from each token on-chain.
+ */
+const MAINNET_DEPTH_TOKENS: readonly KnownToken[] = [
+  { symbol: "dreams", address: 0x04fcaf2a7b4a072fe57c59beee807322d34ed65000d78611c909a46fead07fb1n },
+  { symbol: "EKUBO", name: "Ekubo Protocol", address: 0x075afe6402ad5a5c20dd25e10ec3b3986acaa647b77e4ae24b0cbc9a54a27a87n },
+  { symbol: "LBTC", name: "Lombard Staked BTC", address: 0x036834a40984312f7f7de8d31e3f6305b325389eaeea5b1c0664b2fb936461a4n },
+  { symbol: "mRe7BTC", address: 0x04e4fb1a9ca7e84bae609b9dc0078ad7719e49187ae7e425bb47d131710eddacn },
+  { symbol: "mRe7YIELD", address: 0x04be8945e61dc3e19ebadd1579a6bd53b262f51ba89e6f8b0c4bc9a7e3c633fcn },
+  { symbol: "USDU", address: 0x02f94539f80158f9a48a7acf3747718dfbec9b6f639e2742c1fb44ae7ab5aa04n },
+  { symbol: "USN", address: 0x01e6545cab7ba4ac866768ba5e1bd540893762286ed3fea7f9c02bfa147e135bn },
+  { symbol: "ZEC", name: "Zcash", address: 0x05ce53b9b68fb8e9ecab9283a96d97948914733fd6ed8d9a53a276a419497841n },
+]
+
+/** The 12 mainnet tokens with a live Ekubo depth pool against USDC. */
+export const MAINNET_DEPTH_POOL_TOKENS: readonly { symbol: string; address: bigint }[] = [
+  { symbol: "STRK", address: MAINNET.STRK },
+  { symbol: "ETH", address: 0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7n },
+  { symbol: "USDT", address: 0x068f5c6a61780768455de69077e07e89787839bf8166decfbf92b645209c0fb8n },
+  ...MAINNET_DEPTH_TOKENS.map(({ symbol, address }) => ({ symbol, address })),
+  { symbol: "USDC.e", address: 0x053c91253bc9682c04929ca02ed00b3e423f6710d2ee7e0d5ebb06f3ecf368a8n },
+].sort((a, b) => {
+  const order = ["STRK", "ETH", "USDT", "dreams", "EKUBO", "LBTC", "mRe7BTC", "mRe7YIELD", "USDC.e", "USDU", "USN", "ZEC"]
+  return order.indexOf(a.symbol) - order.indexOf(b.symbol)
+})
+
 const isE2e = (chainId: string, registry: string): boolean => {
   if (chainId !== "SN_SEPOLIA") return false
   try {
@@ -170,11 +197,48 @@ export function knownTokens(chainId: string, registry: string): readonly KnownTo
   return isE2e(chainId, registry) ? SEPOLIA_TOKENS : []
 }
 
+/**
+ * The token trades are paid in, and sold back to, on this network: USDC on mainnet, tUSD on the
+ * Sepolia deployment. Undefined where the page does not know it.
+ */
+export function quoteToken(chainId: string, registry: string): bigint | undefined {
+  if (chainId === "SN_MAIN") return MAINNET.USDC
+  return isE2e(chainId, registry) ? T.tUSD : undefined
+}
+
+/** Whether an address is this network's quote token (leading zeros and case do not matter). */
+export function isQuoteToken(chainId: string, registry: string, address: string | bigint): boolean {
+  const quote = quoteToken(chainId, registry)
+  if (quote === undefined) return false
+  try {
+    return BigInt(typeof address === "string" ? address.trim() : address) === quote
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Tokens the trading rules' "Add a token" offers by name: every known token on this network, plus
+ * on mainnet the depth-pool tokens, without the quote token (trades always pay with it and sell
+ * back to it, so it is never bought).
+ */
+export function tradingTokens(chainId: string, registry: string): readonly KnownToken[] {
+  const known = knownTokens(chainId, registry)
+  const extra =
+    chainId === "SN_MAIN"
+      ? MAINNET_DEPTH_TOKENS.filter((d) => !known.some((k) => k.address === d.address))
+      : []
+  return [...known, ...extra].filter((k) => !isQuoteToken(chainId, registry, k.address))
+}
+
 /** The token on this network with this address, if the page knows it by name. */
 export function findKnownToken(chainId: string, registry: string, address: string): KnownToken | undefined {
   try {
     const a = BigInt(address.trim())
-    return knownTokens(chainId, registry).find((t) => t.address === a)
+    return (
+      knownTokens(chainId, registry).find((t) => t.address === a) ??
+      (chainId === "SN_MAIN" ? MAINNET_DEPTH_TOKENS.find((t) => t.address === a) : undefined)
+    )
   } catch {
     return undefined
   }

@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { AddToken } from "@/components/typhoon/add-token"
 import { Section } from "@/components/typhoon/layout"
+import { findKnownToken, isQuoteToken, quoteToken, tradingTokens } from "@/lib/typhoon/networks"
 import { type Draft } from "@/lib/typhoon/guardrails"
 import { networkProtocols } from "@/lib/typhoon/networks"
 import { useTyphoon } from "@/lib/typhoon/store"
@@ -114,6 +115,9 @@ function TokenList() {
   const tr = t.session.draft.trading!
   const who = t.vaultLabel
   const tokens = tr.tokens.filter((a) => a.trim())
+  const quote = quoteToken(t.settings.chainId, t.settings.registry)
+  const quoteSymbol =
+    (quote !== undefined && findKnownToken(t.settings.chainId, t.settings.registry, `0x${quote.toString(16)}`)?.symbol) || "USDC"
   const same = (a: string, b: bigint) => {
     try {
       return BigInt(a.trim()) === b
@@ -170,7 +174,15 @@ function TokenList() {
         used={(address) => tokens.some((a) => same(a, address))}
         disabled={tokens.length >= MAX_TRADING_TOKENS}
         fullHint={`The list holds up to ${MAX_TRADING_TOKENS}\u00a0tokens.`}
-        onAdd={(token) => t.updateDraft((x) => void x.trading!.tokens.push(token))}
+        tokens={tradingTokens(t.settings.chainId, t.settings.registry)}
+        excluded={{
+          is: (address) => isQuoteToken(t.settings.chainId, t.settings.registry, address),
+          hint: `${quoteSymbol} is what it pays with and sells back to, so it can’t be on this list.`,
+        }}
+        onAdd={(token) => {
+          if (isQuoteToken(t.settings.chainId, t.settings.registry, token)) return
+          t.updateDraft((x) => void x.trading!.tokens.push(token))
+        }}
       />
     </FieldGroup>
   )
