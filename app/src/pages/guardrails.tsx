@@ -72,6 +72,7 @@ import { ADDRESS_TO_LOOK_UP, AddToken } from "@/components/typhoon/add-token"
 import { RequireVault } from "@/components/typhoon/gate"
 import { IdCheckCallout } from "@/components/typhoon/id-check-callout"
 import { TradingRulesTab } from "@/components/typhoon/trading-rules"
+import { DeliveryAddressFields } from "@/components/typhoon/delivery-address-fields"
 import { CipherTexture } from "@/components/typhoon/cipher-texture"
 import { Ledger, PageHeader, Panel, Section } from "@/components/typhoon/layout"
 import { StatusAlert } from "@/components/typhoon/status-alert"
@@ -1149,19 +1150,7 @@ function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
           description={`${who} uses these when it checks out, and can’t change them. Needed before it can buy on its own.`}
         >
           <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="delivery-address">Delivery address</FieldLabel>
-              <Textarea
-                id="delivery-address"
-                name="delivery-address"
-                rows={3}
-                value={d.deliveryAddress ?? ""}
-                placeholder={"Name\nStreet and number\nCity, postal code, country"}
-                autoComplete="shipping street-address"
-                onChange={(e) => t.updateDraft((x) => void (x.deliveryAddress = e.target.value))}
-              />
-              <FieldDescription>Things it buys are sent only here.</FieldDescription>
-            </Field>
+            <DeliveryAddressFields />
             <Field>
               <FieldLabel htmlFor="receipt-email">Email for receipts</FieldLabel>
               <Input
