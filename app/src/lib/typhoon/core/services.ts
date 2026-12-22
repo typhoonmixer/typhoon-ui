@@ -164,6 +164,39 @@ export function serviceById(id: string): ServiceInfo | undefined {
   return SERVICES.find((s) => s.id === id);
 }
 
+/** The services Laso asks the owner to verify their identity for, once (Subscriptions, Venmo and PayPal, Bank payments). */
+export const ID_CHECK_SERVICES: readonly ServiceInfo[] = SERVICES.filter((s) => s.needsIdCheck);
+
+/** The services that need no ID check (US prepaid card, International card, Gift cards, Payouts to a debit card). */
+export const NO_ID_CHECK_SERVICES: readonly ServiceInfo[] = SERVICES.filter((s) => !s.needsIdCheck);
+
+function joinNames(list: readonly ServiceInfo[]): string {
+  const names = list.map((s) => s.name);
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** The Real-world guardrails note: which services need no ID check and which need a one-time one. */
+export const ID_CHECK_NOTE = `${joinNames(NO_ID_CHECK_SERVICES)} need no ID check. ${joinNames(ID_CHECK_SERVICES)} need a one-time ID check with Laso before they can be used.`;
+
+/**
+ * What the owner asks the agent to get the one-time Laso ID check link for a service, e.g.
+ * "Give me my Laso ID check link for Subscriptions". Undefined for services that need no ID check.
+ * Only the agent can make the link: Laso signs the owner in as that service's wallet, and only the
+ * agent holds its key.
+ */
+export function idCheckPrompt(kind: number): string | undefined {
+  const info = serviceByKind(kind);
+  return info?.needsIdCheck ? `Give me my Laso ID check link for ${info.name}` : undefined;
+}
+
+/** Why the ID check is needed for this service, and how the owner starts it. */
+export function idCheckExplanation(kind: number, agentName: string): string | undefined {
+  const info = serviceByKind(kind);
+  if (!info?.needsIdCheck) return undefined;
+  const who = agentName.trim() || "your agent";
+  return `Laso needs to verify your identity once before it can be used for ${info.name}. This service’s wallet is its own Laso account, and only ${who} holds its key to sign in, so ${who} creates your one-time verification link. Copy the message below and send it to ${who}.`;
+}
+
 /** How the agent buys through a service: the owner approves each purchase, some or none. */
 export type ServiceMode = "ask" | "auto-up-to" | "auto";
 

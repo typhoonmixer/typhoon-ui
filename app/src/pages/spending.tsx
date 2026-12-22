@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { CopyIconButton } from "@/components/typhoon/copy-button"
+import { IdCheckCallout } from "@/components/typhoon/id-check-callout"
 import { RequireVault } from "@/components/typhoon/gate"
 import { PageHeader, Section } from "@/components/typhoon/layout"
 import { BRIDGE_STEP_NOTE, type FoundApproval, type ServiceInfo, serviceByKind } from "@/lib/typhoon/core/index.ts"
@@ -233,6 +234,7 @@ function ServiceCard({ sv, progress, onRefresh }: { sv: ServiceDraft; progress: 
       }
     >
       <div className="flex flex-col gap-4">
+        {info?.needsIdCheck && <IdCheckCallout kind={sv.kind} agentName={who} />}
         <dl className="grid gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-0.5">
             <dt className="text-xs text-muted-foreground">Max per purchase</dt>

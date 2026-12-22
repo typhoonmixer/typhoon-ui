@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import {
   BRIDGE_STEP_NOTE,
+  ID_CHECK_NOTE,
   MAINNET,
   MAX_RECIPIENTS,
   MAX_TOKEN_RULES,
@@ -69,6 +70,7 @@ import {
 } from "@/components/ui/tooltip"
 import { ADDRESS_TO_LOOK_UP, AddToken } from "@/components/typhoon/add-token"
 import { RequireVault } from "@/components/typhoon/gate"
+import { IdCheckCallout } from "@/components/typhoon/id-check-callout"
 import { TradingRulesTab } from "@/components/typhoon/trading-rules"
 import { CipherTexture } from "@/components/typhoon/cipher-texture"
 import { Ledger, PageHeader, Panel, Section } from "@/components/typhoon/layout"
@@ -904,6 +906,7 @@ function ServiceSettings({ kind }: { kind: number }) {
   const wallet = t.serviceWallet(kind)
   return (
     <div className="ml-0 flex flex-col gap-4 rounded-lg border bg-muted/30 p-4 sm:ml-1">
+      {info.needsIdCheck && <IdCheckCallout kind={kind} agentName={who} />}
       <Field data-invalid={maxError ? true : undefined}>
         <FieldLabel htmlFor={`service-${kind}-max`}>Max per purchase</FieldLabel>
         <InputGroup className="sm:w-56">
@@ -1033,6 +1036,10 @@ function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
           <Alert>
             <ArrowLeftRightIcon />
             <AlertDescription>{BRIDGE_STEP_NOTE}</AlertDescription>
+          </Alert>
+          <Alert>
+            <ShieldCheckIcon />
+            <AlertDescription>{ID_CHECK_NOTE}</AlertDescription>
           </Alert>
           {REAL_WORLD_SERVICES.map((info) => {
             const on = services.some((sv) => sv.kind === info.kind)
