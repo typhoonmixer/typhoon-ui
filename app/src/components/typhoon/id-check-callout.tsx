@@ -1,24 +1,50 @@
-import { ShieldCheckIcon } from "lucide-react"
+import * as React from "react"
+import { CheckIcon, ShieldCheckIcon } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/typhoon/copy-button"
 import { idCheckExplanation, idCheckPrompt } from "@/lib/typhoon/core/index.ts"
+import { type AddressLike, idCheckStorageKey, useLasoIdVerified } from "@/lib/typhoon/id-check-storage"
+
+const quietButton = "h-auto px-0 text-xs font-normal text-muted-foreground hover:text-foreground"
 
 /**
  * The one-time Laso ID check, inside the card of a service that needs it (Subscriptions, Venmo and
  * PayPal, Bank payments). Laso signs the owner in as that service's wallet, whose key only the agent
  * holds, so the agent makes the verification link: the owner asks it with the message shown here.
+ *
+ * Once the owner marks it "Already verified", or the service wallet has paid Laso before, the amber
+ * note gives way to a small green "ID verified" pill; the instructions can be shown again.
  * Renders nothing for services that need no ID check.
  */
-export function IdCheckCallout({ kind, agentName }: { kind: number; agentName: string }) {
+export function IdCheckCallout({
+  kind,
+  agentName,
+  vaultAddress,
+  serviceWalletAddress,
+  hasPaidToLaso,
+}: {
+  kind: number
+  agentName: string
+  vaultAddress?: AddressLike
+  serviceWalletAddress?: AddressLike
+  hasPaidToLaso?: boolean
+}) {
   const prompt = idCheckPrompt(kind)
   const why = idCheckExplanation(kind, agentName)
+  const { verified, stored, markVerified, clearVerified } = useLasoIdVerified(
+    vaultAddress,
+    serviceWalletAddress,
+    hasPaidToLaso
+  )
+  const [showInstructions, setShowInstructions] = React.useState(false)
+  // Without the service wallet's address there is nothing to remember the choice against.
+  const canRemember = idCheckStorageKey(vaultAddress, serviceWalletAddress) !== undefined
   if (!prompt || !why) return null
-  return (
-    <div
-      role="note"
-      aria-label="One-time ID check with Laso"
-      className="flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/[0.07] p-3.5"
-    >
+
+  const instructions = (
+    <>
       <div className="flex items-start gap-2.5">
         <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
         <div className="flex min-w-0 flex-col gap-1">
@@ -33,6 +59,113 @@ export function IdCheckCallout({ kind, agentName }: { kind: number; agentName: s
         </code>
         <CopyButton value={prompt} label="Copy" size="xs" />
       </div>
+    </>
+  )
+
+  if (verified) {
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Badge variant="success">
+            <CheckIcon aria-hidden />
+            ID verified
+          </Badge>
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className={quietButton}
+            aria-expanded={showInstructions}
+            onClick={() => setShowInstructions((v) => !v)}
+          >
+            {showInstructions ? "Hide instructions" : "Show instructions"}
+          </Button>
+        </div>
+        {showInstructions && (
+          <div
+            role="note"
+            aria-label="One-time ID check with Laso"
+            className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3.5"
+          >
+            {instructions}
+            {stored && hasPaidToLaso !== true && (
+              <div className="sm:pl-[1.625rem]">
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className={quietButton}
+                  onClick={() => {
+                    clearVerified()
+                    setShowInstructions(false)
+                  }}
+                >
+                  Mark as not verified
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      role="note"
+      aria-label="One-time ID check with Laso"
+      className="flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/[0.07] p-3.5"
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="text-sm font-medium">One-time ID check with Laso</p>
+            <p className="text-[0.8125rem] leading-relaxed text-foreground/80">{why}</p>
+          </div>
+        </div>
+        {canRemember && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="shrink-0 self-start sm:ml-2"
+            onClick={markVerified}
+          >
+            <CheckIcon data-icon="inline-start" />
+            Already verified
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:pl-[1.625rem]">
+        <span className="text-xs text-muted-foreground">Ask {agentName.trim() || "your agent"}:</span>
+        <code className="min-w-0 rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs break-words" translate="no">
+          {prompt}
+        </code>
+        <CopyButton value={prompt} label="Copy" size="xs" />
+      </div>
     </div>
   )
+}
+
+/**
+ * The small pill in a service's header: "ID check with Laso" until the ID check is done, then the
+ * green "ID verified".
+ */
+export function IdCheckBadge({
+  vaultAddress,
+  serviceWalletAddress,
+}: {
+  vaultAddress?: AddressLike
+  serviceWalletAddress?: AddressLike
+}) {
+  const { verified } = useLasoIdVerified(vaultAddress, serviceWalletAddress)
+  if (verified)
+    return (
+      <Badge variant="success">
+        <CheckIcon aria-hidden />
+        ID verified
+      </Badge>
+    )
+  return <Badge variant="neutral">ID check with Laso</Badge>
 }
