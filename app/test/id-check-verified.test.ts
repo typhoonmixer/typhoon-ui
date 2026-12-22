@@ -144,6 +144,15 @@ test("no em dashes in the ID verified copy and helpers", () => {
     assert.ok(!src.includes("\u2014"), f)
   }
   const callout = readFileSync(new URL("../src/components/typhoon/id-check-callout.tsx", import.meta.url), "utf8")
-  for (const label of ["Already verified", "ID verified", "Show instructions", "Hide instructions", "Mark as not verified"])
-    assert.ok(callout.includes(label), label)
+  for (const label of ["Show instructions", "Hide instructions"]) assert.ok(callout.includes(label), label)
+  const services = readFileSync(new URL("../src/lib/typhoon/core/services.ts", import.meta.url), "utf8")
+  for (const label of [
+    "Already verified",
+    "ID verified",
+    "Mark as not verified",
+    "Already completed",
+    "Setup complete",
+    "Mark as not completed",
+  ])
+    assert.ok(services.includes(label), label)
 })

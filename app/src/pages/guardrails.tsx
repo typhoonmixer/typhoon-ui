@@ -70,7 +70,7 @@ import {
 } from "@/components/ui/tooltip"
 import { ADDRESS_TO_LOOK_UP, AddToken } from "@/components/typhoon/add-token"
 import { RequireVault } from "@/components/typhoon/gate"
-import { IdCheckBadge, IdCheckCallout } from "@/components/typhoon/id-check-callout"
+import { HumanStepNote, IdCheckBadge, IdCheckCallout } from "@/components/typhoon/id-check-callout"
 import { TradingRulesTab } from "@/components/typhoon/trading-rules"
 import { DeliveryAddressFields } from "@/components/typhoon/delivery-address-fields"
 import { CipherTexture } from "@/components/typhoon/cipher-texture"
@@ -910,6 +910,7 @@ function ServiceSettings({ kind }: { kind: number }) {
       {info.needsIdCheck && (
         <IdCheckCallout kind={kind} agentName={who} vaultAddress={t.session.vault} serviceWalletAddress={wallet} />
       )}
+      <HumanStepNote kind={kind} />
       <Field data-invalid={maxError ? true : undefined}>
         <FieldLabel htmlFor={`service-${kind}-max`}>Max per purchase</FieldLabel>
         <InputGroup className="sm:w-56">
@@ -1053,7 +1054,7 @@ function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
                     <FieldLabel htmlFor={`service-${info.kind}`} className="flex flex-wrap items-center gap-2">
                       {info.name}
                       {info.needsIdCheck && (
-                        <IdCheckBadge vaultAddress={t.session.vault} serviceWalletAddress={t.serviceWallet(info.kind)} />
+                        <IdCheckBadge kind={info.kind} vaultAddress={t.session.vault} serviceWalletAddress={t.serviceWallet(info.kind)} />
                       )}
                     </FieldLabel>
                     <FieldDescription>{info.description}</FieldDescription>

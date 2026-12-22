@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { CopyIconButton } from "@/components/typhoon/copy-button"
-import { IdCheckCallout } from "@/components/typhoon/id-check-callout"
+import { HumanStepNote, IdCheckCallout } from "@/components/typhoon/id-check-callout"
 import { hasLasoPaymentHistory } from "@/lib/typhoon/id-check-storage"
 import { RequireVault } from "@/components/typhoon/gate"
 import { PageHeader, Section } from "@/components/typhoon/layout"
@@ -244,6 +244,7 @@ function ServiceCard({ sv, progress, onRefresh }: { sv: ServiceDraft; progress: 
             hasPaidToLaso={hasLasoPaymentHistory(funds?.paid)}
           />
         )}
+        <HumanStepNote kind={sv.kind} />
         <dl className="grid gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-0.5">
             <dt className="text-xs text-muted-foreground">Max per purchase</dt>
