@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
+  ArrowLeftRightIcon,
   BlocksIcon,
   CandlestickChartIcon,
   CircleDollarSignIcon,
   CreditCardIcon,
   ShoppingBagIcon,
   ClipboardPasteIcon,
+  ClockIcon,
   EyeOffIcon,
   LockKeyholeIcon,
   PlusIcon,
@@ -15,6 +17,7 @@ import {
   XIcon,
 } from "lucide-react"
 import {
+  BRIDGE_STEP_NOTE,
   MAINNET,
   MAX_RECIPIENTS,
   MAX_TOKEN_RULES,
@@ -1027,6 +1030,10 @@ function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
               </AlertDescription>
             </Alert>
           )}
+          <Alert>
+            <ArrowLeftRightIcon />
+            <AlertDescription>{BRIDGE_STEP_NOTE}</AlertDescription>
+          </Alert>
           {REAL_WORLD_SERVICES.map((info) => {
             const on = services.some((sv) => sv.kind === info.kind)
             return (
@@ -1038,6 +1045,12 @@ function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
                       {info.needsIdCheck && <Badge variant="neutral">ID check with Laso</Badge>}
                     </FieldLabel>
                     <FieldDescription>{info.description}</FieldDescription>
+                    <p className="flex items-start gap-1.5 text-[0.8125rem] text-muted-foreground">
+                      <ClockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                      <span>
+                        <span className="font-medium text-foreground">Delivery:</span> {info.deliveryTime}
+                      </span>
+                    </p>
                   </FieldContent>
                   <Switch
                     id={`service-${info.kind}`}

@@ -38,7 +38,15 @@ export interface ServiceInfo {
   needsIdCheck: boolean;
   /** A suggested max per purchase, in dollars. */
   suggestedMaxUsd: number;
+  /** How long Laso takes to deliver or credit it, as the owner reads it. */
+  deliveryTime: string;
+  /** Short phrase after "Paid to Laso ·" for a payment sent to Laso. */
+  fulfillmentLabel: string;
 }
+
+/** The first step of every real-world purchase: USDC moves from Starknet to the service's wallet on Base. */
+export const BRIDGE_STEP_NOTE =
+  "Before each purchase, the USDC first moves from Starknet to that service’s wallet on Base through Circle’s CCTP bridge. This usually takes a few minutes; Real-world spending shows it as “Bridging to Base” until it arrives.";
 
 export const SERVICES: readonly ServiceInfo[] = [
   {
@@ -53,6 +61,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 0,
     needsIdCheck: false,
     suggestedMaxUsd: 50,
+    deliveryTime: "~7-10 seconds",
+    fulfillmentLabel: "Typically ready in ~7-10 seconds",
   },
   {
     kind: SERVICE_KIND.INTL_CARD,
@@ -66,6 +76,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 0,
     needsIdCheck: false,
     suggestedMaxUsd: 150,
+    deliveryTime: "Up to 24 hours (manual fulfillment by Laso; can take longer on weekends)",
+    fulfillmentLabel: "Typically fulfilled within 24h",
   },
   {
     kind: SERVICE_KIND.GIFT_CARDS,
@@ -79,6 +91,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 0,
     needsIdCheck: false,
     suggestedMaxUsd: 50,
+    deliveryTime: "Instant",
+    fulfillmentLabel: "Delivered instantly",
   },
   {
     kind: SERVICE_KIND.SUBSCRIPTIONS,
@@ -92,6 +106,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 0,
     needsIdCheck: true,
     suggestedMaxUsd: 100,
+    deliveryTime: "Immediate top-up on Base (after one-time ID check)",
+    fulfillmentLabel: "Card balance topped up right away on Base",
   },
   {
     kind: SERVICE_KIND.VENMO_PAYPAL,
@@ -105,6 +121,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 1.5,
     needsIdCheck: true,
     suggestedMaxUsd: 50,
+    deliveryTime: "~2 minutes once dispatched (after one-time ID check)",
+    fulfillmentLabel: "Typically credited ~2 minutes after dispatch",
   },
   {
     kind: SERVICE_KIND.BANK,
@@ -118,6 +136,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 1.5,
     needsIdCheck: true,
     suggestedMaxUsd: 200,
+    deliveryTime: "1-2 business days (after one-time ID check)",
+    fulfillmentLabel: "Typically arrives in 1-2 business days",
   },
   {
     kind: SERVICE_KIND.DEBIT_PAYOUTS,
@@ -131,6 +151,8 @@ export const SERVICES: readonly ServiceInfo[] = [
     minFeeUsd: 1.5,
     needsIdCheck: false,
     suggestedMaxUsd: 50,
+    deliveryTime: "Instant claim link; pushed once recipient enters card details",
+    fulfillmentLabel: "Claim link ready instantly",
   },
 ];
 
