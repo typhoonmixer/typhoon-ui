@@ -5,11 +5,14 @@ import { RegistryNotice } from "@/components/typhoon/registry-notice"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { type Page, usePage } from "@/lib/router"
 import { AgentsPage } from "@/pages/agents"
+import { ApprovePage } from "@/pages/approve"
 import { DeveloperPage } from "@/pages/developer"
 import { FundingPage } from "@/pages/funding"
 import { GuardrailsPage } from "@/pages/guardrails"
 import { OverviewPage } from "@/pages/overview"
 import { PositionsPage } from "@/pages/positions"
+import { SpendingPage } from "@/pages/spending"
+import { TradingPage } from "@/pages/trading"
 import { VaultPage } from "@/pages/vault"
 
 /**
@@ -29,7 +32,10 @@ const PAGES: Record<Page, () => React.ReactNode> = {
   guardrails: GuardrailsPage,
   funding: FundingPage,
   positions: PositionsPage,
+  spending: SpendingPage,
+  trading: TradingPage,
   developer: DeveloperPage,
+  approve: ApprovePage,
 }
 
 export function App() {

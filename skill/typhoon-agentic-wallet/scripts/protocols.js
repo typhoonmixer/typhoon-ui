@@ -83,12 +83,10 @@ export const MAINNET_PROTOCOLS = [
     },
 ];
 /**
- * Starknet Sepolia (test network): Typhoon's test deployment (e2e/sepolia/.state/deployment.json and
- * ops/DEPLOY.md, "Sepolia DeFi"). The adapters are StarkWare's reference Ekubo swap and Vesu lending
- * anonymizers deployed next to the test STRK20 pool; Ekubo is Ekubo's own Sepolia core and router.
- * Vesu has no deployment on Sepolia: "lending" there is the test vault tvUSD (an ERC-4626 vault over
- * tUSD, priced by the registry), through the same Vesu anonymizer. A fresh e2e deployment changes
- * every address below.
+ * Starknet Sepolia: Typhoon's Sepolia deployment. The adapters are StarkWare's reference Ekubo swap
+ * and Vesu lending anonymizers deployed next to the Sepolia STRK20 pool; Ekubo is Ekubo's own Sepolia
+ * core and router. Lending on Sepolia uses the tvUSD vault (an ERC-4626 vault over tUSD, priced by
+ * the registry), through the same Vesu anonymizer.
  */
 export const SEPOLIA = {
     STRK: 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938dn,
@@ -107,7 +105,7 @@ export const SEPOLIA_PROTOCOLS = [
     },
     {
         id: "vesu",
-        name: "Vesu lending (Sepolia test vault)",
+        name: "Vesu lending (Sepolia)",
         description: "lend tUSD for tvUSD shares, and take it back",
         adapter: 0x073d3b396b15e0b67d06acbbc6aa9a51ef8b09224fe9e42ef2632bbe1cebd79an,
     },
@@ -119,9 +117,9 @@ export const SEPOLIA_EKUBO_POOLS = [
     // tUSD/tBTC, 0.3% fee (created 2026-12-14 at the registry's tBTC price, about 47955 tUSD).
     { token0: SEPOLIA.TBTC, token1: SEPOLIA.TUSD, fee: 1020847100762815411640772995208708096n, tickSpacing: 1000n, extension: 0n },
 ];
-/** The lending markets on Sepolia: the test vault tvUSD over tUSD (StarkWare's mock Vesu vault, redeem rate 1). */
+/** The lending markets on Sepolia: the tvUSD vault over tUSD. */
 export const SEPOLIA_VESU_MARKETS = [{ symbol: "tvUSD", vToken: SEPOLIA.TVUSD, asset: SEPOLIA.TUSD }];
-/** The known protocols on `chainId` (mainnet's, and Typhoon's Sepolia test deployment's). */
+/** The known protocols on `chainId` (Starknet mainnet or Sepolia). */
 export function protocolsFor(chainId) {
     if (chainId === "SN_MAIN")
         return MAINNET_PROTOCOLS;
@@ -393,7 +391,7 @@ async function sepoliaMarket(provider, token) {
         throw new Error(`${market.symbol} now lends ${hex(asset)}, not ${hex(market.asset)}`);
     return market;
 }
-/** What one share (1e18) of a Sepolia test vault is worth in its asset (`convert_to_assets`). */
+/** What one share (1e18) of a Sepolia lending vault is worth in its asset (`convert_to_assets`). */
 async function sepoliaShareValue(provider, vToken) {
     const one = 10n ** 18n;
     const value = await readU256(provider, vToken, "convert_to_assets", one);
@@ -424,7 +422,7 @@ async function vesuUnlendSepolia(provider, token, shares, options) {
         throw new Error("the lending vault quoted nothing back for these shares");
     if (options.minOut !== undefined && options.minOut > assets)
         throw new Error(`these shares are worth ${assets}, below the minimum asked`);
-    // The test vault redeems shares (StarkWare's mock Vesu vault, redeem rate 1): the amount is the shares.
+    // The Sepolia lending vault returns the asset value of the shares (convert_to_assets).
     return { kind: "interact", protocol: "vesu", adapter, tokenIn: market.vToken, amountIn: shares, tokenOut: market.asset, minOut: assets, quoted: assets, calldata: (noteId) => [1n, market.vToken, market.asset, shares, 0n, noteId] };
 }
 /** Lends `amountIn` of `token` on Vesu: the vault gets the market's vToken shares, which earn interest. */

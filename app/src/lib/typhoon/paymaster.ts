@@ -6,7 +6,7 @@
 
 import type { Call } from "starknet"
 
-const REGISTRY_CALLS = new Set(["create_vault", "set_guardrails"])
+const REGISTRY_CALLS = new Set(["create_vault", "set_guardrails", "approve_purchase"])
 const VAULT_CALLS = new Set(["set_name", "set_agent", "pause", "unpause", "execute", "upgrade"])
 
 /**
@@ -96,7 +96,7 @@ export class PaymasterProofProvider {
     if (typeof block_id !== "object" || block_id === null) throw new Error("A proof needs an explicit block.")
     const base = this.url.replace(/\/$/, "")
     const body = JSON.stringify({ block_id, transaction: invocation })
-    let started: { id?: string; pollAfterSeconds?: number; code?: string; reason?: string } = {}
+    let started: { id?: string; pollAfterSeconds?: number; code?: string; reason?: string }
     for (let attempt = 0; ; attempt++) {
       let response: Response
       try {

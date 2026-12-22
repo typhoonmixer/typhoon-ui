@@ -22,6 +22,20 @@ export interface StateSlot {
   encState: bigint[];
 }
 
+/** An owner's approval of a real-world purchase, as the registry stores it. */
+export interface StoredApproval {
+  /** The most the purchase may cost, in USDC base units. */
+  maxUsdc: bigint;
+  /** Unix seconds after which it no longer counts. */
+  expiresAt: bigint;
+  /** The purchase approved (`intentHash` in ./approvals.ts). */
+  intentHash: bigint;
+  signatureR: bigint;
+  signatureS: bigint;
+  /** A purchase spent it. */
+  used: boolean;
+}
+
 export interface VaultInfo {
   /** The vault's owner public key (no wallet address is recorded). */
   owner: bigint;
@@ -42,6 +56,19 @@ const PRICE_MARGIN_SECONDS = 300n;
 const SHARE_PROBE = 10n ** 18n;
 const MAX_SHARE_DEPTH = 3;
 const U128_MASK = (1n << 128n) - 1n;
+
+/** A token's market as `refresh_market` kept it (`MarketSnapshot` in interfaces.cairo). */
+export interface MarketSnapshot {
+  markX128: bigint;
+  hourAgoX128: bigint;
+  lowX128: bigint;
+  highX128: bigint;
+  hours: number;
+  depthUsd: bigint;
+  hasDepth: boolean;
+  updatedAt: bigint;
+  epoch: bigint;
+}
 
 export class TyphoonReader {
   readonly provider: RpcProvider;
@@ -112,6 +139,27 @@ export class TyphoonReader {
     return { ephemeralPubkey, salt, commitment, ciphertext: rest.slice(0, Number(len)) };
   }
 
+  /**
+   * The owner's approval of a real-world purchase stored at `slot` (`approvalSlot` in
+   * ./approvals.ts), whether it was used, or undefined when nothing is stored there.
+   */
+  async getPurchaseApproval(slot: bigint, block?: BlockIdentifier): Promise<StoredApproval | undefined> {
+    const [maxUsdc, expiresAt, intentHash, signatureR, signatureS] = await this.call(
+      this.registry,
+      "get_purchase_approval",
+      [slot],
+      block,
+    );
+    if (signatureR === 0n) return undefined;
+    const [used] = await this.call(this.registry, "is_approval_used", [slot], block);
+    return { maxUsdc, expiresAt, intentHash, signatureR, signatureS, used: used !== 0n };
+  }
+
+  /** The index of the first approval for a service wallet that may still be used (`approvalFloorKey`). */
+  async getApprovalFloor(floorKey: bigint, block?: BlockIdentifier): Promise<bigint> {
+    return (await this.call(this.registry, "get_approval_floor", [floorKey], block))[0];
+  }
+
   /** The recipient names saved with the vault's guardrails, encrypted (`decryptContacts` in ./contacts.ts). */
   async getContacts(vault: BigNumberish, block?: BlockIdentifier): Promise<bigint[]> {
     const [len, ...rest] = await this.call(this.registry, "get_contacts", [vault], block);
@@ -125,6 +173,14 @@ export class TyphoonReader {
   async getStateSlot(slotId: bigint, block?: BlockIdentifier): Promise<StateSlot> {
     const [id, salt, len, ...rest] = await this.call(this.registry, "get_state_slot", [slotId], block);
     return { slotId: id, salt, encState: rest.slice(0, Number(len)) };
+  }
+
+  /**
+   * What the trade of the record in `slotId` really brought (its settle writes it): the next
+   * transaction's derive books that trade at it, and so does the agent's view of its record.
+   */
+  async getTradeFill(slotId: bigint, block?: BlockIdentifier): Promise<bigint> {
+    return (await this.call(this.registry, "get_trade_fill", [slotId], block))[0];
   }
 
   /**
@@ -144,6 +200,28 @@ export class TyphoonReader {
   async getShadowAnonymizer(anonymizer: BigNumberish, block?: BlockIdentifier): Promise<{ enabled: boolean }> {
     const [enabled] = await this.call(this.registry, "is_shadow_anonymizer", [anonymizer], block);
     return { enabled: enabled !== 0n };
+  }
+
+  /** What `refresh_market` kept for `token` (the trading rules' marks; zeros until refreshed). */
+  async getMarket(token: BigNumberish, block?: BlockIdentifier): Promise<MarketSnapshot> {
+    const w = await this.call(this.registry, "get_market", [token], block);
+    const u = (i: number) => w[i] + (w[i + 1] << 128n);
+    return {
+      markX128: u(0),
+      hourAgoX128: u(2),
+      lowX128: u(4),
+      highX128: u(6),
+      hours: Number(w[8]),
+      depthUsd: w[9],
+      hasDepth: w[10] !== 0n,
+      updatedAt: w[11],
+      epoch: w[12],
+    };
+  }
+
+  /** When the owner last saved the vault's guardrails (block timestamp): the cool-off counts from it. */
+  async getGuardrailsSavedAt(vault: BigNumberish, block?: BlockIdentifier): Promise<bigint> {
+    return (await this.call(this.registry, "get_guardrails_saved_at", [vault], block))[0];
   }
 
   async getPriceOracle(block?: BlockIdentifier): Promise<{ oracle: bigint; usdc: bigint; usdcDecimals: number; maxPriceAge: bigint }> {

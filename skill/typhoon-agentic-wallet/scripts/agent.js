@@ -32,14 +32,16 @@
 //     counts the amount), then used by calls that only bring value in (`shadowCall`): the shadow
 //     account makes the agent's calls (any app: Typhoon does not check them), and pays what it
 //     holds back into the vault's notes.
-import { hash, num } from "starknet";
+import { hash, num, shortString } from "starknet";
 import { buyParamsCalldata, checkAgentInflow, checkAgentRelease, checkAgentTransaction, encodeGuardedPayment, vaultSlotId, } from "./actions.js";
 import { TyphoonReader, getAgentFee, getPoolPublicKey } from "./chain.js";
-import { PROVING_BLOCK_LAG } from "./constants.js";
-import { computeIdentityKey, computeNoteId, derivePublicKey, randomFelt, reservationHash, shadowAccountAddress, stateSlotId, } from "./crypto.js";
-import { GENESIS_STATE, TyphoonError, hasUsdcLimits, isFairExchange, typhoonErrorFrom } from "./guardrails.js";
-import { decryptContacts, resolveRecipient } from "./contacts.js";
-import { checkPayment, paidBy, recipientUsdcLimit, checkProtocolUse, computeLimits, decryptGuardrails, decryptSpendState } from "./limits.js";
+import { EVM_ADDRESS_BOUND, PROVING_BLOCK_LAG } from "./constants.js";
+import { computeIdentityKey, computeNoteId, computeNullifier, derivePublicKey, randomFelt, reservationHash, shadowAccountAddress, stateSlotId, } from "./crypto.js";
+import { GENESIS_STATE, ONE_X128, TyphoonError, usdcValue, findService, hasUsdcLimits, isFairExchange, typhoonErrorFrom } from "./guardrails.js";
+import { decryptContacts, decryptProfile, resolveRecipient } from "./contacts.js";
+import { findApproval, tradeApprovalLink } from "./approvals.js";
+import { PENDING_NONE, TRADE_APPROVAL_WALLET, checkTrade, effectiveRules, freshRecord, tradeIntentHash, tradingView } from "./trading.js";
+import { checkPayment, paidBy, recipientUsdcLimit, checkProtocolUse, computeLimits, decryptGuardrails, decryptAgentRecord } from "./limits.js";
 import { shadowInvokeData } from "./shadow.js";
 import { TyphoonAgentSigner } from "./signer.js";
 import { TransactionUnconfirmedError, confirmTransaction } from "./submitter.js";
@@ -47,6 +49,31 @@ const big = (x) => BigInt(num.toHex(x));
 const hex = (x) => num.toHex(x);
 /** The open-note id the declaration names before the STRK20 SDK has created the note. */
 const NOTE_ID_PENDING = 0n;
+/** The trading rules' limits a buy passes with its owner's approval (`ApprovalNeed` in trading.cairo). */
+const SOFT_TRADE_LIMITS = new Set(["TY_APPROVAL_REQUIRED", "TY_DAILY_LOSS_CAP", "TY_LOSS_STREAK_PAUSE", "TY_REENTRY_COOLDOWN"]);
+/**
+ * A transaction would spend a note already spent at the chain's head. Its proving block (10 blocks
+ * back) predates a move of the vault's that writes no agent record, so `settledStatus` cannot wait
+ * for it: a shadow call, a claim, a bridge out's release, or the owner's own transaction. Found
+ * before proving: nothing was proven, sent or paid. Once the proving block sees that move, the
+ * same transaction goes through (`withSettledInputs` waits and builds it again).
+ */
+export class StaleInputsError extends Error {
+    nullifiers;
+    constructor(nullifiers) {
+        super("a note this transaction would spend was already spent by a move of the vault's that the proving block (10 blocks back) does not see yet; nothing was proven or sent");
+        this.name = "StaleInputsError";
+        this.nullifiers = nullifiers;
+    }
+}
+/** The `StaleInputsError` in `error` or its causes (the STRK20 SDK may wrap what the signer threw). */
+export function staleInputsFrom(error) {
+    for (let e = error, depth = 0; e instanceof Error && depth < 8; e = e.cause, depth++)
+        if (e instanceof StaleInputsError)
+            return e;
+    return undefined;
+}
+
 export class TyphoonAgent {
     cfg;
     reader;
@@ -55,6 +82,8 @@ export class TyphoonAgent {
     registry;
     pool;
     viewingKey;
+    /** How many times a transaction waited for a move its proving block did not see (`withSettledInputs`). */
+    staleWaits = 0;
     constructor(cfg) {
         this.cfg = cfg;
         this.vault = big(cfg.vault);
@@ -68,6 +97,65 @@ export class TyphoonAgent {
             pool: cfg.pool,
             chainId: cfg.chainId,
         });
+        this.signer.checkInputs = (actions) => this.assertInputsUnspent(actions);
+    }
+    /**
+     * Refuses, before anything is proven, a transaction whose input notes are already spent at the
+     * chain's head (`StaleInputsError`): the pool would refuse it on-chain.
+     */
+    async assertInputsUnspent(actions) {
+        const spent = [];
+        for (const action of actions) {
+            if (action.type !== "UseNote")
+                continue;
+            const nullifier = computeNullifier(big(action.channelKey), big(action.token), big(action.index), this.viewingKey);
+            if (await this.reader.isNullifierSpent(this.pool, nullifier, "pre_confirmed"))
+                spent.push(nullifier);
+        }
+        if (spent.length > 0)
+            throw new StaleInputsError(spent);
+    }
+    /** Waits (at most `timeoutMs`) until the proving block sees every one of `nullifiers` spent. */
+    async waitUntilProvingBlockSees(nullifiers, timeoutMs = 10 * 60_000) {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+            const block = Number(await this.provingBlock());
+            let seen = true;
+            for (const nullifier of nullifiers) {
+                if (!(await this.reader.isNullifierSpent(this.pool, nullifier, block))) {
+                    seen = false;
+                    break;
+                }
+            }
+            if (seen)
+                return;
+            if (Date.now() > deadline)
+                throw new Error(`the vault's last move is not ${PROVING_BLOCK_LAG} blocks deep after ${timeoutMs / 1000} s`);
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+        }
+    }
+    /**
+     * Runs `attempt(deps)`. When its inputs turn out to be spent at the chain's head
+     * (`StaleInputsError`) and `deps.rewire()` can wire the STRK20 SDK again, waits until the proving
+     * block sees that move, then runs it again on the new wiring (twice more at most). Without
+     * `deps.rewire`, the error goes to the caller: running the command again then works.
+     */
+    async withSettledInputs(deps, attempt) {
+        let rewire = deps.rewire;
+        for (let tries = 0;; tries++) {
+            try {
+                return await attempt(deps);
+            }
+            catch (error) {
+                const stale = staleInputsFrom(error);
+                if (!stale || typeof rewire !== "function" || tries >= 2)
+                    throw stale ?? error;
+                await this.waitUntilProvingBlockSees(stale.nullifiers);
+                this.staleWaits++;
+                deps = await rewire();
+                rewire = deps.rewire ?? rewire;
+            }
+        }
     }
     /** The proving block STRK20's sequencer will accept: latest - 10. */
     async provingBlock() {
@@ -108,7 +196,7 @@ export class TyphoonAgent {
         // like { block_number } is silently read as "latest").
         const block = Number(at);
         const info = await this.reader.getVaultInfo(this.vault, block);
-        // A vault of another deployment (say, a testnet configuration against mainnet) is refused
+        // A vault of another deployment (another registry or pool than the configured ones) is refused
         // before anything is read from the registry it does not belong to.
         if (info.registry !== this.registry || info.pool !== this.pool) {
             throw new TyphoonError("TY_WRONG_REGISTRY", `the vault's registry is ${hex(info.registry)} and pool ${hex(info.pool)}; configured: ${hex(this.registry)}, ${hex(this.pool)}`);
@@ -133,13 +221,26 @@ export class TyphoonAgent {
      */
     async limits(status) {
         const s = status ?? (await this.status());
-        const { policy, state } = await this.readGuardrails(s);
+        const { policy, state, trading: record } = await this.readGuardrails(s);
         let contacts = [];
         try {
             contacts = await this.readContacts(s, policy);
         }
         catch {
             // Names only help the agent read its owner; the limits stand without them.
+        }
+        // Under trading rules: where the agent stands, at the marks the registry kept.
+        let trading;
+        const trade = await this.tradingAt(s, policy, record);
+        if (trade) {
+            const block = Number(s.provingBlock);
+            const markets = new Map();
+            await Promise.all(trade.record.positions.map(async (q) => {
+                const m = await this.reader.getMarket(q.token, block);
+                if (m.markX128 !== 0n)
+                    markets.set(q.token, m);
+            }));
+            trading = { view: tradingView(trade.record, trade.rules, trade.now, markets, trade.usdcDecimals, trade.fill), now: trade.now };
         }
         return {
             ...computeLimits(policy, state, {
@@ -149,6 +250,7 @@ export class TyphoonAgent {
                 agentsPaused: s.agentsPaused,
             }),
             contacts,
+            ...(trading ? { trading } : {}),
         };
     }
     /**
@@ -180,14 +282,18 @@ export class TyphoonAgent {
      * block's info (`get_block_number()` is the proving block), so this checks at that block.
      */
     async checkGuardrails(plan) {
-        const { policy, state } = await this.readGuardrails(plan.status);
+        const { policy, state, trading } = await this.readGuardrails(plan.status);
+        const trade = await this.tradingAt(plan.status, policy, trading);
         // Tokens without a rule of their own, under the limits for all tokens: price them as the
         // derive will, at the proving block, so a payment over the USDC limits (or of a token that
         // cannot be priced) is refused before anything is proven.
         let usdcValues;
         const refreshPrices = [];
-        // A recipient with a limit of its own: every token of the payment is priced, as the derive does.
-        const recipientLimited = recipientUsdcLimit(policy, paidBy(plan.payment)) !== undefined;
+        // A recipient with a limit of its own, or a real-world service's wallet: every token of the
+        // payment is priced, as the derive does.
+        const bridge = plan.payment.bridgeOut;
+        const service = bridge && bridge.mintRecipient < EVM_ADDRESS_BOUND ? findService(policy, bridge.mintRecipient) : undefined;
+        const recipientLimited = recipientUsdcLimit(policy, paidBy(plan.payment, policy)) !== undefined || service !== undefined;
         if (hasUsdcLimits(policy) || recipientLimited) {
             usdcValues = [];
             const totals = new Map();
@@ -202,7 +308,15 @@ export class TyphoonAgent {
                 usdcValues.push({ token, amount: priced.value });
             }
         }
-        checkPayment(policy, state, plan.status.provingBlock, { ...plan.payment, ...(usdcValues ? { usdcValues } : {}) });
+        // A real-world purchase above what the agent may spend on its own: the approval the derive
+        // would take (the first live one that covers it).
+        let approval;
+        if (service && usdcValues) {
+            const value = usdcValues.reduce((sum, v) => sum + v.amount, 0n);
+            if (value > service.autoMaxUsdc)
+                approval = (await this.purchaseApproval(service, value, plan.status)).usable;
+        }
+        checkPayment(policy, state, plan.status.provingBlock, { ...plan.payment, ...(usdcValues ? { usdcValues } : {}), ...(approval ? { approval } : {}), ...(trade ? { trade } : {}) });
         // A shadow account's funding: only on an anonymizer Typhoon enabled (whose calls it checks).
         const funding = plan.payment.fundShadow;
         if (funding && !(await this.reader.getShadowAnonymizer(funding.anonymizer, Number(plan.status.provingBlock))).enabled) {
@@ -210,7 +324,8 @@ export class TyphoonAgent {
         }
         // A contract interaction: what comes back must be worth what goes in, less 5%, at the prices
         // the registry kept (`is_fair_exchange` in the derive). Both tokens are priced, rule or not.
-        const interaction = plan.payment.interaction;
+        // (A trade's floor is the trading rules' slippage instead, checked by the derive.)
+        const interaction = trade ? undefined : plan.payment.interaction;
         if (interaction) {
             const block = Number(plan.status.provingBlock);
             const [priceIn, priceOut] = await Promise.all([
@@ -225,7 +340,155 @@ export class TyphoonAgent {
                 throw new TyphoonError("TY_MIN_OUT_TOO_LOW", `at least ${interaction.minOut} back for ${interaction.amountIn}`);
             }
         }
-        return { refreshPrices: [...new Set(refreshPrices)] };
+        // Trading rules: the markets the derive reads must be fresh at the proving block, and the
+        // transaction must be one they let through (or a buy the owner approved). The fee token's
+        // kept price comes back with the prices to refresh, not the markets.
+        const traded = trade ? await this.checkTradingRules(plan, trade) : { markets: [], prices: [] };
+        return { refreshPrices: [...new Set([...refreshPrices, ...traded.prices])], refreshMarkets: traded.markets };
+    }
+    /**
+     * The trading rules in force at the proving block (`effectiveRules`: a looser save waits its
+     * cool-off), with what the agent needs to check a trade; undefined when none are.
+     */
+    async tradingAt(s, policy, record) {
+        if (!policy.trading && !record)
+            return undefined;
+        const block = Number(s.provingBlock);
+        const [header, savedAt, settings] = await Promise.all([
+            this.cfg.provider.getBlockWithTxHashes(block),
+            this.reader.getGuardrailsSavedAt(this.vault, block),
+            this.reader.getPriceOracle(block),
+        ]);
+        const now = BigInt(header.timestamp);
+        const rules = effectiveRules(record?.rules, policy.trading, savedAt, now);
+        if (!rules)
+            return undefined;
+        // The record's last trade is booked at what it really brought, as the derive books it
+        // first: its fill, which its settle wrote under the record's slot.
+        let fill = 0n;
+        if (record && record.pending.kind !== PENDING_NONE) {
+            const identityKey = computeIdentityKey(this.vault, this.viewingKey, this.registry);
+            fill = await this.reader.getTradeFill(stateSlotId(identityKey, s.agentTransactions - 1n), block);
+        }
+        return { usdc: settings.usdc, usdcDecimals: settings.usdcDecimals, rules, now, record: record ?? freshRecord(rules, now), fill };
+    }
+    /**
+     * A transaction under trading rules, checked before proving: the markets of every open position
+     * and of the traded token, and the fee token's kept price (`{ markets, prices }`, the ones to
+     * refresh first; both empty once the rules let it through), then the trading rules' refusals,
+     * and a buy one of their soft limits holds back is let through only with the owner's approval
+     * of it (else `TY_APPROVAL_REQUIRED`, or the limit's own code, carrying the approval link).
+     * Sizes, exposure and floors are the proof's to decide.
+     */
+    async checkTradingRules(plan, trade) {
+        const block = Number(plan.status.provingBlock);
+        const call = plan.payment.interaction;
+        const p = plan.payment;
+        const intent = call
+            ? call.tokenIn === trade.usdc
+                ? { kind: "buy", token: call.tokenOut, usd: usdcValue(call.amountIn, ONE_X128, trade.usdcDecimals) }
+                : { kind: "sell", token: call.tokenIn }
+            : { kind: "other", movesOut: p.recipients.length > 0 || p.withdraws || Boolean(p.bridgeOut) || Boolean(p.fundShadow) };
+        if (intent.kind === "buy")
+            plan.buy = { token: intent.token, usd: intent.usd };
+        const tokens = new Set(trade.record.positions.map((q) => q.token));
+        if (intent.kind !== "other")
+            tokens.add(intent.token);
+        const since = trade.record.lastAt;
+        const markets = new Map();
+        const refresh = [];
+        await Promise.all([...tokens].map(async (token) => {
+            const m = await this.reader.marketOf(token, block, since);
+            if (m.needsRefresh)
+                refresh.push(token);
+            else
+                markets.set(token, m);
+        }));
+        // Typhoon's fee is booked as a loss at the kept STRK price: it must be kept too. Its price
+        // only (`refresh_price`): `refresh_market` would also rebuild its 24 hourly averages, and
+        // fail if any hour has none. A held fee token's market refresh keeps its price as well.
+        const fee = await getAgentFee(this.cfg.provider, this.registry, block);
+        const prices = fee.amount > 0n && !refresh.includes(fee.token) && (await this.reader.priceOf(fee.token, block)).needsRefresh ? [fee.token] : [];
+        if (refresh.length || prices.length)
+            return { markets: [...new Set(refresh)], prices };
+        const view = tradingView(trade.record, trade.rules, trade.now, markets, trade.usdcDecimals, trade.fill);
+        const verdict = checkTrade(view, intent, trade.now);
+        if (verdict.refuse)
+            throw new TyphoonError(verdict.refuse);
+        if (verdict.approvalFor) {
+            const { token, valueUsd, reason } = verdict.approvalFor;
+            const { usable } = await this.tradeApproval(token, valueUsd, plan.status);
+            if (!usable) {
+                const error = new TyphoonError(reason, `a buy worth ${valueUsd} USD units`);
+                error.approvalLink = this.cfg.appUrl ? tradeApprovalLink(this.cfg.appUrl, { vault: this.vault, token, maxUsdc: valueUsd, reason }) : undefined;
+                error.approval = { token, maxUsdc: valueUsd, reason };
+                throw error;
+            }
+        }
+        return { markets: [], prices: [] };
+    }
+    /** The owner's buy approvals for `token`, as the derive sees them (`usable` covers `value`). */
+    async tradeApproval(token, value, status) {
+        const s = status ?? (await this.status());
+        const block = Number(s.provingBlock);
+        const reader = {
+            getApprovalFloor: (key) => this.reader.getApprovalFloor(key, block),
+            getPurchaseApproval: (slot) => this.reader.getPurchaseApproval(slot, block),
+        };
+        const header = await this.cfg.provider.getBlockWithTxHashes(block);
+        return findApproval(reader, {
+            viewingKey: this.viewingKey,
+            wallet: TRADE_APPROVAL_WALLET,
+            value,
+            now: BigInt(header.timestamp),
+            intentHash: tradeIntentHash(token),
+            requireIntent: true,
+            chainId: shortString.encodeShortString(this.cfg.chainId),
+            registry: this.registry,
+            ownerPublicKey: s.owner,
+        });
+    }
+    /**
+     * The owner's approvals for the service wallet of `service`, as the derive sees them at the
+     * proving block: `usable` is the one it would take for a purchase worth `value` (USDC units),
+     * `mine` the one approving `intentHash`, when given.
+     */
+    async purchaseApproval(service, value, status, intentHash) {
+        const s = status ?? (await this.status());
+        const block = Number(s.provingBlock);
+        const reader = {
+            getApprovalFloor: (key) => this.reader.getApprovalFloor(key, block),
+            getPurchaseApproval: (slot) => this.reader.getPurchaseApproval(slot, block),
+        };
+        const header = await this.cfg.provider.getBlock(block);
+        return findApproval(reader, {
+            viewingKey: this.viewingKey,
+            wallet: service.wallet,
+            value,
+            now: BigInt(header.timestamp),
+            intentHash,
+            chainId: shortString.encodeShortString(this.cfg.chainId),
+            registry: this.registry,
+            ownerPublicKey: s.owner,
+        });
+    }
+    /** The owner's real-world services and shopping profile (delivery address, receipt email). */
+    async realWorld(status) {
+        const s = status ?? (await this.status());
+        const { policy } = await this.readGuardrails(s);
+        const block = Number(s.provingBlock);
+        let profile = {};
+        try {
+            const [encrypted, contacts] = await Promise.all([
+                this.reader.getEncryptedGuardrails(this.vault, block),
+                this.reader.getContacts(this.vault, block),
+            ]);
+            profile = decryptProfile({ viewingKey: this.viewingKey, encrypted, contacts });
+        }
+        catch {
+            // The profile only helps at checkout; the services stand without it.
+        }
+        return { services: policy.realWorld ?? [], profile, status: s };
     }
     /**
      * Refuses, before anything is built or proven, a use of `protocol` the guardrails would refuse:
@@ -248,13 +511,14 @@ export class TyphoonAgent {
             encrypted: await this.reader.getEncryptedGuardrails(this.vault, block),
         });
         let state = GENESIS_STATE;
+        let trading;
         if (s.agentTransactions > 0n) {
             // The derive reads the record of the previous slot; so does this.
             const identityKey = computeIdentityKey(this.vault, this.viewingKey, this.registry);
             const index = s.agentTransactions - 1n;
-            state = decryptSpendState(identityKey, index, await this.reader.getStateSlot(stateSlotId(identityKey, index), block));
+            ({ state, trading } = decryptAgentRecord(identityKey, index, await this.reader.getStateSlot(stateSlotId(identityKey, index), block)));
         }
-        return { policy, state };
+        return { policy, state, ...(trading ? { trading } : {}) };
     }
     /**
      * Declares the payment or the contract interaction. Whether the guardrails allow it is decided
@@ -377,19 +641,29 @@ export class TyphoonAgent {
      * note the proof cannot see yet). An interaction needs `open`, the STRK20 SDK's `Open` marker.
      */
     async execute(intent, deps) {
+        return this.withSettledInputs(deps, (d) => this.executeOnce(intent, d));
+    }
+    async executeOnce(intent, deps) {
         let plan = this.plan(deps.status ?? (await this.settledStatus()), intent);
         // A payment the guardrails refuse stops here, before a proof is built (10-60 s saved).
-        const { refreshPrices } = await this.checkGuardrails(plan);
-        if (refreshPrices.length > 0) {
+        const { refreshPrices, refreshMarkets } = await this.checkGuardrails(plan);
+        if (refreshPrices.length > 0 || refreshMarkets.length > 0) {
             // The derive prices with the Ekubo average the registry kept: have it keep the current
-            // price (anyone may; the paymaster sends it), then prove at a block after that.
-            const transactionHash = await deps.paymaster.relay(refreshPrices.map((token) => ({ contractAddress: num.toHex(this.registry), entrypoint: "refresh_price", calldata: [num.toHex(token)] })));
+            // price (anyone may; the paymaster sends it), then prove at a block after that. Under
+            // trading rules, `refresh_market` keeps the marks and the hourly history too.
+            const call = (entrypoint) => (token) => ({ contractAddress: num.toHex(this.registry), entrypoint, calldata: [num.toHex(token)] });
+            const markets = new Set(refreshMarkets);
+            const transactionHash = await deps.paymaster.relay([
+                ...refreshMarkets.map(call("refresh_market")),
+                ...refreshPrices.filter((token) => !markets.has(token)).map(call("refresh_price")),
+            ]);
             await confirmTransaction(this.reader.provider, transactionHash);
             // Proofs are made at latest - 10: wait until the proving block has the kept price.
             const deadline = Date.now() + 10 * 60_000;
             for (;;) {
                 plan = this.plan(await this.settledStatus(), intent);
-                if ((await this.checkGuardrails(plan)).refreshPrices.length === 0)
+                const again = await this.checkGuardrails(plan);
+                if (again.refreshPrices.length === 0 && again.refreshMarkets.length === 0)
                     break;
                 if (Date.now() > deadline)
                     throw new TyphoonError("TY_PRICE_STALE", "the refreshed price did not reach the proving block in time");
@@ -457,11 +731,23 @@ export class TyphoonAgent {
         catch (error) {
             if (error instanceof TransactionUnconfirmedError)
                 throw error;
-            throw typhoonErrorFrom(error) ?? error;
+            throw this.withTradeApproval(typhoonErrorFrom(error) ?? error, plan);
         }
         finally {
             this.signer.preflight = undefined;
         }
+    }
+    /**
+     * A buy the proof refused for one of the trading rules' soft limits (the pre-check sees only
+     * part of them): the error carries the link for the owner's approval of that buy.
+     */
+    withTradeApproval(error, plan) {
+        const buy = plan?.buy;
+        if (!(error instanceof TyphoonError) || !SOFT_TRADE_LIMITS.has(error.code) || error.approvalLink || !buy || !this.cfg.appUrl)
+            return error;
+        error.approvalLink = tradeApprovalLink(this.cfg.appUrl, { vault: this.vault, token: buy.token, maxUsdc: buy.usd, reason: error.code });
+        error.approval = { token: buy.token, maxUsdc: buy.usd, reason: error.code };
+        return error;
     }
     /** A bridge out's reservation, once `execute` settled it: what `release` spends. */
     reservationOf(plan) {
@@ -480,11 +766,14 @@ export class TyphoonAgent {
      * the vault).
      */
     async release(reservation, deps) {
+        return this.withSettledInputs(deps, (d) => this.releaseOnce(reservation, d));
+    }
+    async releaseOnce(reservation, deps) {
         const status = deps.status ?? (await this.status());
         this.assertAgentMayAct(status);
         const { bridge, noteId } = reservation;
         const { policy } = await this.readGuardrails(status);
-        checkProtocolUse(policy, status.provingBlock, bridge.adapter, { mintRecipient: bridge.mintRecipient });
+        checkProtocolUse(policy, status.provingBlock, bridge.adapter, { mintRecipient: bridge.mintRecipient, destinationDomain: bridge.destinationDomain });
         const calldata = buyParamsCalldata(bridge);
         const block = Number(status.provingBlock);
         const expected = reservationHash(this.vault, this.viewingKey, bridge.adapter, bridge.token, bridge.amount, calldata);
@@ -530,6 +819,9 @@ export class TyphoonAgent {
      * nothing counts against the limits; the owner must list the protocol and the agent be active.
      */
     async claim(intent, deps) {
+        return this.withSettledInputs(deps, (d) => this.claimOnce(intent, d));
+    }
+    async claimOnce(intent, deps) {
         const status = deps.status ?? (await this.settledStatus());
         this.assertAgentMayAct(status);
         const protocol = big(intent.protocol);
@@ -578,6 +870,9 @@ export class TyphoonAgent {
      * the vault's notes into an equal one (the pool takes no transaction that writes nothing).
      */
     async shadowCall(intent, deps) {
+        return this.withSettledInputs(deps, (d) => this.shadowCallOnce(intent, d));
+    }
+    async shadowCallOnce(intent, deps) {
         const status = deps.status ?? (await this.settledStatus());
         this.assertAgentMayAct(status);
         const anonymizer = big(intent.anonymizer);

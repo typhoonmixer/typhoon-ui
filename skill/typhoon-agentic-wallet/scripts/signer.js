@@ -35,6 +35,11 @@ export class TyphoonAgentSigner {
     vault;
     pool;
     preflight;
+    /**
+     * Run on every transaction's actions after `preflight`, before it is signed and proven: the
+     * agent's check that no note it spends is already spent at the chain's head.
+     */
+    checkInputs;
     /** The last `compile_actions` calldata and signature it signed (see `Agent.vaultRefusal`). */
     lastSigned;
     constructor(opts) {
@@ -49,8 +54,11 @@ export class TyphoonAgentSigner {
     }
     async signTransaction(transactions, details) {
         const calldata = compileCalldataOf(transactions, this.vault, this.pool);
+        const { actions } = decodeCompileCalldata(calldata);
         if (this.preflight)
-            await this.preflight(decodeCompileCalldata(calldata).actions, calldata);
+            await this.preflight(actions, calldata);
+        if (this.checkInputs)
+            await this.checkInputs(actions);
         const chainId = this.opts.chainId ?? details.chainId;
         const messageHash = agentAuthorizationHash({
             chainId,

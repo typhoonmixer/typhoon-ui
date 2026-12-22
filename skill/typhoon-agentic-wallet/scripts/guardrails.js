@@ -4,7 +4,8 @@
 // The owner's browser encodes and encrypts them. The agent decrypts and decodes them with the
 // same checks as the derive (`decodeGuardrails`), so it knows its limits (./limits.ts). Only the
 // guardrails derive enforces them, inside the proof of every payment and contract interaction.
-import { FLAG_ALLOW_WITHDRAW, FLAG_ENFORCE_ALLOWLIST, GUARDRAILS_FIXED_LEN, GUARDRAILS_V2_LEN, GUARDRAILS_V3_LEN, LEGACY_MAX_RECIPIENTS, GUARDRAILS_VERSION, MAX_PROTOCOLS, MAX_RECIPIENTS, MAX_TOKEN_RULES, STATE_LEN, STATE_V2_LEN, U128_MAX, USDC_DECIMALS, U32_MAX, U64_MAX, } from "./constants.js";
+import { EVM_ADDRESS_BOUND, FLAG_ALLOW_WITHDRAW, FLAG_ENFORCE_ALLOWLIST, GUARDRAILS_FIXED_LEN, GUARDRAILS_V2_LEN, GUARDRAILS_V3_LEN, GUARDRAILS_V5, GUARDRAILS_V7, LEGACY_MAX_RECIPIENTS, GUARDRAILS_VERSION, MAX_PROTOCOLS, MAX_RECIPIENTS, MAX_SERVICES, MAX_TOKEN_RULES, SERVICE_LEN, STATE_LEN, STATE_V2_LEN, U128_MAX, USDC_DECIMALS, U32_MAX, U64_MAX, } from "./constants.js";
+import { RULES_FIXED_LEN, decodeTradingRules, encodeTradingRules } from "./trading.js";
 /** The state before the agent's first transaction. */
 export const GENESIS_STATE = { lastBlock: 0n, txCount: 0, spent: [] };
 /** Whether the owner set limits for all tokens (in USDC), so tokens without a rule may be spent. */
@@ -45,6 +46,24 @@ export function sharePriceX128(assetPriceX128, assets, shares) {
     return (assetPriceX128 * assets) / shares;
 }
 const EXPLANATIONS = {
+    TY_NOT_A_TRADE: "under the trading rules every protocol use must be a buy or a sale against USDC, with nothing else sent out of the vault in the same transaction",
+    TY_TRADING_ONLY: "your human allows this agent to trade only: no payment, withdrawal or bridge transfer",
+    TY_TOKEN_NOT_TRADABLE: "your human does not allow the agent to buy this token (or Typhoon has no market for it)",
+    TY_POSITION_TOO_LARGE: "this buy would make the position larger than your human's position size",
+    TY_MAX_EXPOSURE: "this buy would put more of the trading bank into positions than your human allows",
+    TY_MAX_POSITIONS: "the agent already holds as many positions as your human allows",
+    TY_AVERAGING_DOWN: "your human does not allow adding to this position (it is losing, or no adds at all)",
+    TY_DAILY_LOSS_CAP:
+    "today's losses reached your human's daily cap: no more buys today without their approval (sales are always allowed)",
+    TY_LOSS_STREAK_PAUSE: "after a streak of losing sales, buying is paused for a while (or needs your human's approval)",
+    TY_REENTRY_COOLDOWN: "this token was just sold at a loss: buying it again waits its cooldown (or your human's approval)",
+    TY_DRAWDOWN_STOP:
+    "the trading bank fell too far below its high: no more buys until your human restarts trading (sales are always allowed)",
+    TY_LATE_ENTRY: "this token's price rose too fast in the last hour to buy it now",
+    TY_LOW_LIQUIDITY: "this token's pool is shallower than your human allows (or Typhoon cannot measure it)",
+    TY_STOP_HIT: "a position hit its stop: the agent must sell it before doing anything else",
+    TY_TRADE_EXPIRED: "the trade was not settled within five minutes of its proof; prove it again",
+    TY_TRADING_UNAVAILABLE: "Typhoon's trading rules are not available on this registry yet",
     TY_AGENT_EXPIRED: "the owner's authorization for this agent has expired",
     TY_TOKEN_NOT_ALLOWED: "the owner does not allow the agent to send this token",
     TY_TOKEN_NOT_PRICED: "this token has no limit of its own and Typhoon cannot price it in USDC, so the limits for all tokens cannot cover it; the owner can add a limit for this token",
@@ -64,6 +83,15 @@ const EXPLANATIONS = {
     TY_NOT_RESERVED: "the note spent is not reserved for this bridge transfer (it was spent, or the transfer differs from the one reserved)",
     TY_SHADOW_ACCOUNT_MISMATCH: "the shadow account funded is not this vault's own for that app and number",
     TY_SHADOW_NOT_ENABLED: "Typhoon does not allow shadow accounts on this contract",
+    TY_SERVICE_MAX_PER_PURCHASE: "this purchase costs more than the most your human allows per purchase for this service",
+    TY_SERVICE_WRONG_CHAIN: "a service wallet is paid on Base only",
+    TY_APPROVAL_REQUIRED: "this purchase needs your human's approval: send them the approval link and wait until they approve (or it is above what they approved, or the approval expired)",
+    TY_EVM_RECIPIENT_TOO_WIDE: "the destination is not an EVM address (20 bytes)",
+    TY_APPROVAL_EXISTS: "an approval is already saved at this place",
+    TY_APPROVAL_MALFORMED: "the approval is incomplete",
+    TY_APPROVAL_USED: "this approval was already used for another purchase",
+    TY_SERVICE_OFF: "your human has not turned this real-world service on (Guardrails > Real-world)",
+    TY_SERVICE_ROUTE: "this Laso route is not part of this service, so this service's wallet may not use it",
     TY_BAD_INTERACTION_OUTPUT: "the DeFi protocol did not pay back the declared token; nothing happened",
     TY_OUTPUT_BELOW_MINIMUM: "the DeFi protocol would pay back less than the minimum accepted (price moved); nothing happened",
     TY_GUARDRAILS_UNSET: "the owner has not set any guardrails yet; the agent cannot act",
@@ -175,10 +203,29 @@ export function assertWellFormed(policy) {
         check(l >= 0n && l <= U128_MAX, "recipient limit");
     for (const p of policy.protocols)
         check(p !== 0n, "zero protocol");
+    const services = policy.realWorld ?? [];
+    check(services.length <= MAX_SERVICES, `at most ${MAX_SERVICES} real-world services`);
+    const kinds = new Set();
+    const wallets = new Set();
+    for (const sv of services) {
+        check(Number.isInteger(sv.kind) && sv.kind > 0 && BigInt(sv.kind) <= U32_MAX, "service kind");
+        check(sv.wallet > 0n && sv.wallet < EVM_ADDRESS_BOUND, "service wallet");
+        check(sv.maxUsdcPerPurchase > 0n && sv.maxUsdcPerPurchase <= U128_MAX, "service max per purchase");
+        check(sv.autoMaxUsdc >= 0n && sv.autoMaxUsdc <= sv.maxUsdcPerPurchase, "service max without approval");
+        check(!kinds.has(sv.kind), "service listed twice");
+        check(!wallets.has(sv.wallet), "service wallet used twice");
+        kinds.add(sv.kind);
+        wallets.add(sv.wallet);
+    }
+}
+/** The service whose wallet `mintRecipient` is (`find_service` in guardrails.cairo). */
+export function findService(policy, mintRecipient) {
+    return (policy.realWorld ?? []).find((sv) => sv.wallet === mintRecipient);
 }
 /**
- * Lays the policy out as version 5 felts (see guardrails.cairo): `GUARDRAILS_FIXED_LEN` plus two
- * per recipient (its address and its own limit), ready to encrypt.
+ * Lays the policy out as version 6 felts (see guardrails.cairo): `GUARDRAILS_FIXED_LEN`, two per
+ * recipient (its address and its own limit), then the service count and four per service; version 7
+ * when trading rules are set, with the rules after the services (trading.js).
  */
 export function encodeGuardrails(policy) {
     assertWellFormed(policy);
@@ -188,7 +235,7 @@ export function encodeGuardrails(policy) {
     if (policy.enforceAllowlist)
         flags += FLAG_ENFORCE_ALLOWLIST;
     const out = [
-        GUARDRAILS_VERSION,
+        policy.trading ? GUARDRAILS_V7 : GUARDRAILS_VERSION,
         policy.expiryBlock,
         policy.windowBlocks,
         BigInt(policy.maxTxsPerWindow),
@@ -205,6 +252,12 @@ export function encodeGuardrails(policy) {
     out.push(policy.usdcMaxPerTx ?? 0n, policy.usdcMaxPerWindow ?? 0n);
     out.push(BigInt(policy.recipients.length));
     policy.recipients.forEach((r, j) => out.push(r, policy.recipientMaxUsdcPerTx?.[j] ?? 0n));
+    const services = policy.realWorld ?? [];
+    out.push(BigInt(services.length));
+    for (const sv of services)
+        out.push(BigInt(sv.kind), sv.wallet, sv.maxUsdcPerPurchase, sv.autoMaxUsdc);
+    if (policy.trading)
+        out.push(...encodeTradingRules(policy.trading));
     return out;
 }
 /** `ContractAddress` values are below 2^251 (Cairo's `felt252 -> ContractAddress` conversion). */
@@ -230,8 +283,8 @@ function readList(felts, at, slots, max, what) {
 /**
  * Parses decrypted guardrails, refusing anything `encodeGuardrails` would not produce: the checks
  * of `decode_guardrails` in guardrails.cairo, so the agent never trusts a policy the derive refuses.
- * Versions 2 and 3 (fixed length, 8 recipients) are still read, for vaults of older registries
- * (version 4 was never deployed).
+ * Version 5 (no services) is still read, as are versions 2 and 3 (fixed length, 8 recipients),
+ * for vaults of older registries (version 4 was never deployed).
  */
 export function decodeGuardrails(felts) {
     const version = felts[0];
@@ -243,7 +296,7 @@ export function decodeGuardrails(felts) {
     else {
         if (felts.length < GUARDRAILS_FIXED_LEN)
             throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
-        if (version !== GUARDRAILS_VERSION)
+        if (version !== GUARDRAILS_V7 && version !== GUARDRAILS_VERSION && version !== GUARDRAILS_V5)
             throw new TyphoonError("TY_GUARDRAILS_BAD_VERSION");
     }
     const flags = felts[4];
@@ -266,6 +319,8 @@ export function decodeGuardrails(felts) {
     let protocols;
     let usdcAt;
     let recipientLimits = [];
+    const realWorld = [];
+    let trading;
     if (legacy) {
         // [18] recipients (8 slots), [27] protocols (12 slots), [40..41] limits for all tokens (v3).
         recipients = readList(felts, RULES_END, LEGACY_MAX_RECIPIENTS, LEGACY_MAX_RECIPIENTS, "recipient");
@@ -279,9 +334,36 @@ export function decodeGuardrails(felts) {
         usdcAt = RULES_END + 1 + MAX_PROTOCOLS;
         const nRecipients = felts[GUARDRAILS_FIXED_LEN - 1];
         check(nRecipients <= BigInt(MAX_RECIPIENTS), "n_recipients");
-        if (felts.length !== GUARDRAILS_FIXED_LEN + 2 * Number(nRecipients))
-            throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
-        const pairs = felts.slice(GUARDRAILS_FIXED_LEN);
+        const servicesAt = GUARDRAILS_FIXED_LEN + 2 * Number(nRecipients);
+        // Exactly the list (and, in version 6, the services), nothing after it.
+        if (version === GUARDRAILS_V5) {
+            if (felts.length !== servicesAt)
+                throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
+        }
+        else {
+            if (felts.length <= servicesAt)
+                throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
+            const nServices = felts[servicesAt];
+            check(nServices <= BigInt(MAX_SERVICES), "n_services");
+            const tradingAt = servicesAt + 1 + SERVICE_LEN * Number(nServices);
+            if (version === GUARDRAILS_V7) {
+                // The trading rules, exactly, after the services.
+                if (felts.length < tradingAt + RULES_FIXED_LEN)
+                    throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
+                const decoded = decodeTradingRules(felts.slice(tradingAt));
+                if (felts.length !== tradingAt + decoded.used)
+                    throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
+                trading = decoded.rules;
+            }
+            else if (felts.length !== tradingAt)
+                throw new TyphoonError("TY_GUARDRAILS_BAD_LEN");
+            for (let m = 0; m < Number(nServices); m++) {
+                const [kind, wallet, max, auto] = felts.slice(servicesAt + 1 + SERVICE_LEN * m, servicesAt + 1 + SERVICE_LEN * (m + 1));
+                check(kind <= U32_MAX && max <= U128_MAX && auto <= U128_MAX, "service");
+                realWorld.push({ kind: Number(kind), wallet, maxUsdcPerPurchase: max, autoMaxUsdc: auto });
+            }
+        }
+        const pairs = felts.slice(GUARDRAILS_FIXED_LEN, servicesAt);
         recipients = pairs.filter((_, i) => i % 2 === 0);
         const limits = pairs.filter((_, i) => i % 2 === 1);
         for (const r of recipients)
@@ -307,6 +389,8 @@ export function decodeGuardrails(felts) {
         ...(usdcAt !== undefined && (felts[usdcAt] !== 0n || felts[usdcAt + 1] !== 0n)
             ? { usdcMaxPerTx: felts[usdcAt], usdcMaxPerWindow: felts[usdcAt + 1] }
             : {}),
+        ...(realWorld.length ? { realWorld } : {}),
+        ...(trading ? { trading } : {}),
     };
     assertWellFormed(policy);
     return policy;
@@ -315,6 +399,9 @@ export function decodeGuardrails(felts) {
 export function decodeSpendState(felts) {
     const malformed = (detail) => new TyphoonError("TY_STATE_MALFORMED", detail);
     // A version 2 record (10 felts, no USDC total) is still read.
+    // While trading rules are in force, the trading record follows the spend state (trading.js).
+    if (felts.length > STATE_LEN)
+        felts = felts.slice(0, STATE_LEN);
     if (felts.length !== STATE_LEN && felts.length !== STATE_V2_LEN)
         throw malformed("length");
     const spent = [];

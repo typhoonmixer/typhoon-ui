@@ -1,5 +1,5 @@
 // Built-in Typhoon deployments, keyed by the wallet's chain.
-// VITE_REGISTRY / VITE_POOL apply to the chain named by VITE_CHAIN_ID; mainnet comes only from them.
+// VITE_REGISTRY / VITE_POOL apply to the chain named by VITE_CHAIN_ID and override the built-in addresses.
 // The RPC URL is a public fallback read node, built in per chain and never shown in the UI. There is
 // no VITE_RPC_URL: every VITE_* value is compiled into the public JavaScript bundle, so a private
 // node's API key there would be readable by every visitor.
@@ -37,8 +37,12 @@ export const DEPLOYMENTS: Record<
       "0x7c20a0ac1afc55aebc3a8fd983b03dac6b99d70b20f3a8b572af97cf9c8e8c6",
     pool: "0x7027c51a213cf75e931c3bb99f8c2a9e0ed9d7831c0d47823f374e857dd2193",
   },
-  // Mainnet: no address is built in. VITE_REGISTRY and VITE_POOL supply them (with VITE_CHAIN_ID=SN_MAIN).
-  SN_MAIN: null,
+  SN_MAIN: {
+    // Starknet mainnet deployment (2026-12-21).
+    registry:
+      "0x48d0b9295b8812fa352e3405d77eb5c69dfab1fcf8e68e857828a2c8f5b139d",
+    pool: "0x40337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a",
+  },
 }
 
 const LEGACY_KEY = SETTINGS_KEY

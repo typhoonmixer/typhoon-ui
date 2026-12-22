@@ -1,5 +1,5 @@
 // The local SNIP-36 prover. The skill ships `typhoon-prover`, StarkWare's transaction prover built
-// as a one-shot command (prover/ in this repository), and the STRK20 SDK proves through it on the
+// as a one-shot command, and the STRK20 SDK proves through it on the
 // agent's machine instead of sending the payment to a remote proving service. The proof needs the
 // vault's viewing key (the guardrails derive runs inside it), so proving locally keeps that key on
 // the agent's machine.
@@ -39,6 +39,7 @@
 // "retry later" and "refused" stay apart. The binary, and what it proves, are the same for
 // payments and swaps.
 import { spawn } from "node:child_process";
+import { startRpcRelay } from "./rpc-relay.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { redact, urlSecretForms } from "./redact.js";
@@ -62,6 +63,17 @@ const PROVER_ENVIRONMENT = [
     "https_proxy",
     "http_proxy",
     "no_proxy",
+    // Windows: programs need these system paths (networking and TLS fail without SystemRoot).
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "PATHEXT",
+    "ComSpec",
 ];
 /** The environment the prover runs with: `source` without anything not on the list above. */
 export function proverEnvironment(source = process.env) {
@@ -94,8 +106,16 @@ export class LocalProofProvider {
         const screening = screeningUrl
             ? this.screen(screeningUrl, params, scrub).then((additionalData) => ({ additionalData }), (error) => ({ error }))
             : undefined;
-        const env = { ...proverEnvironment(), TYPHOON_RPC_URL: rpcUrl };
-        const outcome = await run(binary, ["--chain-id", chainId], JSON.stringify(params), env);
+        // The prover reads the node through a local relay that paces and retries (./rpc-relay.js).
+        const relay = await startRpcRelay(rpcUrl);
+        let outcome;
+        try {
+            const env = { ...proverEnvironment(), TYPHOON_RPC_URL: relay.url };
+            outcome = await run(binary, ["--chain-id", chainId], JSON.stringify(params), env);
+        }
+        finally {
+            await relay.close();
+        }
         const reply = parseReply(outcome);
         if (reply.error) {
             const { code, message, data } = reply.error;

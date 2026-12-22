@@ -34,6 +34,17 @@ export async function confirmTransaction(provider, transactionHash) {
     const reason = receipt.isReverted() ? receipt.revert_reason : undefined;
     throw typhoonErrorFrom(reason) ?? new Error(`transaction ${transactionHash} failed${reason ? `: ${reason}` : ""}`);
 }
+/**
+ * Starknet refused the transaction's proof itself (the paymaster's `PROOF_REJECTED`). Nothing was
+ * sent or paid, and sending the same proof again is refused the same way: final.
+ */
+export class ProofRejectedError extends Error {
+    code = "PROOF_REJECTED";
+    constructor(reason) {
+        super(reason);
+        this.name = "ProofRejectedError";
+    }
+}
 /** Typhoon's paymaster at `url` (TYPHOON_PAYMASTER_URL). */
 export class Paymaster {
     url;
@@ -68,6 +79,8 @@ export class Paymaster {
         const reply = await res.json().catch(() => ({}));
         if (res.ok && reply.ok && typeof reply.transactionHash === "string")
             return reply.transactionHash;
+        if (reply.code === "PROOF_REJECTED")
+            throw new ProofRejectedError(typeof reply.reason === "string" && reply.reason ? reply.reason : "Starknet refused the proof: this skill's prover does not match the network's proof verifier. Nothing was sent or paid");
         // A Typhoon refusal found by the paymaster's simulation keeps its code.
         throw typhoonErrorFrom(reply.code) ?? new Error(`the paymaster refused: ${reply.code ?? res.status}${reply.reason ? ` (${reply.reason})` : ""}`);
     }

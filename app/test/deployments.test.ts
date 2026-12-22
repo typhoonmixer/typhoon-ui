@@ -49,8 +49,20 @@ test("builtin deployments", () => {
     builtinDeployment(HEX_CHAIN_ID.SN_SEPOLIA)?.chainId,
     "SN_SEPOLIA"
   )
-  // Mainnet addresses are not built in: they come from VITE_REGISTRY / VITE_POOL.
-  assert.equal(builtinDeployment("SN_MAIN"), null)
+  const mainnet = builtinDeployment("SN_MAIN")
+  assert.ok(mainnet)
+  assert.equal(mainnet.registry, DEPLOYMENTS.SN_MAIN!.registry)
+  assert.equal(mainnet.pool, DEPLOYMENTS.SN_MAIN!.pool)
+  assert.equal(
+    BigInt(mainnet.registry),
+    0x48d0b9295b8812fa352e3405d77eb5c69dfab1fcf8e68e857828a2c8f5b139dn
+  )
+  assert.equal(
+    BigInt(mainnet.pool),
+    0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812an
+  )
+  assert.equal(mainnet.rpcUrl, PUBLIC_RPC.SN_MAIN)
+  assert.equal(builtinDeployment(HEX_CHAIN_ID.SN_MAIN)?.chainId, "SN_MAIN")
   assert.equal(builtinDeployment(""), null)
   assert.equal(builtinDeployment("SN_DEVNET"), null)
 })

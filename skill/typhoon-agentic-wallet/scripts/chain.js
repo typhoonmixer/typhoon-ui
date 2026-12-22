@@ -5,6 +5,8 @@ import { ONE_X128, TyphoonError, sharePriceX128, usdcValue } from "./guardrails.
 const big = (x) => BigInt(num.toHex(x));
 /** Seconds a kept price must still be good for, or the agent refreshes it before proving. */
 const PRICE_MARGIN_SECONDS = 300n;
+/** The oldest market the trading rules accept (`MAX_MARKET_AGE` in trading.cairo). */
+const MAX_MARKET_AGE = 300n;
 /** The shares whose `convert_to_assets` prices a vault share, and how deep one refresh goes (the registry's `SHARE_PROBE`, `MAX_SHARE_DEPTH`). */
 const SHARE_PROBE = 10n ** 18n;
 const MAX_SHARE_DEPTH = 3;
@@ -62,12 +64,35 @@ export class TyphoonReader {
         const [len, ...rest] = await this.call(this.registry, "get_contacts", [vault], block);
         return rest.slice(0, Number(len));
     }
+    /** The owner's approval of a real-world purchase stored at `slot`, or undefined when there is none. */
+    async getPurchaseApproval(slot, block) {
+        const [maxUsdc, expiresAt, intentHash, signatureR, signatureS] = await this.call(this.registry, "get_purchase_approval", [slot], block);
+        if (signatureR === 0n)
+            return undefined;
+        const [used] = await this.call(this.registry, "is_approval_used", [slot], block);
+        return { maxUsdc, expiresAt, intentHash, signatureR, signatureS, used: used !== 0n };
+    }
+    /** The index of the first approval for a service wallet that may still be used. */
+    async getApprovalFloor(floorKey, block) {
+        return (await this.call(this.registry, "get_approval_floor", [floorKey], block))[0];
+    }
     async isSlotWritten(slotId, block) {
         return (await this.call(this.registry, "is_slot_written", [slotId], block))[0] !== 0n;
+    }
+    /** Whether STRK20's `pool` has recorded `nullifier` (its note is spent), at `block`. */
+    async isNullifierSpent(pool, nullifier, block) {
+        return (await this.call(pool, "nullifier_exists", [nullifier], block))[0] !== 0n;
     }
     async getStateSlot(slotId, block) {
         const [id, salt, len, ...rest] = await this.call(this.registry, "get_state_slot", [slotId], block);
         return { slotId: id, salt, encState: rest.slice(0, Number(len)) };
+    }
+    /**
+     * What the trade of the record in `slotId` really brought (its settle writes it): the next
+     * transaction's derive books that trade at it, and so does the agent's view of its record.
+     */
+    async getTradeFill(slotId, block) {
+        return (await this.call(this.registry, "get_trade_fill", [slotId], block))[0];
     }
     /**
      * The call a vault's note is reserved for (`reservationHash`), 0 when none: written by a bridge
@@ -165,6 +190,48 @@ export class TyphoonReader {
      * The USDC value (6 decimals, rounded up) of `amount` of `token` as the guardrails derive prices
      * it at `block` (the proving block), at `priceOf`'s price; `needsRefresh` as there.
      */
+    /** What `refresh_market` kept for `token` (the trading rules' marks), at `block`. */
+    async getMarket(token, block) {
+        const w = await this.call(this.registry, "get_market", [token], block);
+        const u = (i) => w[i] + (w[i + 1] << 128n);
+        return {
+            markX128: u(0),
+            hourAgoX128: u(2),
+            lowX128: u(4),
+            highX128: u(6),
+            hours: Number(w[8]),
+            depthUsd: w[9],
+            hasDepth: w[10] !== 0n,
+            updatedAt: w[11],
+            epoch: w[12],
+        };
+    }
+    /**
+     * `token`'s market as the trading rules read it at `block` (the proving block): `needsRefresh`
+     * when the derive would refuse it (`TY_PRICE_STALE`): never kept, kept before a new price feed,
+     * older than the max price age (at most 5 minutes), or, with `since` (the agent's last
+     * transaction), kept before the hour the proof is in while a complete hour since needs its average.
+     */
+    async marketOf(token, block, since = 0n) {
+        const [settings, market, [epoch], header] = await Promise.all([
+            this.getPriceOracle(block),
+            this.getMarket(token, block),
+            this.call(this.registry, "get_price_epoch", [], block),
+            this.provider.getBlockWithTxHashes(block),
+        ]);
+        const now = BigInt(header.timestamp);
+        const maxAge = settings.maxPriceAge < MAX_MARKET_AGE ? settings.maxPriceAge : MAX_MARKET_AGE;
+        const stale = market.markX128 === 0n ||
+            market.epoch !== epoch ||
+            market.updatedAt + maxAge < now ||
+            // The complete hours since the last transaction: kept up to the refresh's hour.
+            (since !== 0n && (since + 3599n) / 3600n < now / 3600n && market.updatedAt / 3600n < now / 3600n);
+        return { ...market, needsRefresh: stale, now, usdc: settings.usdc, usdcDecimals: settings.usdcDecimals };
+    }
+    /** When the owner last saved the vault's guardrails (block timestamp): the cool-off counts from it. */
+    async getGuardrailsSavedAt(vault, block) {
+        return (await this.call(this.registry, "get_guardrails_saved_at", [vault], block))[0];
+    }
     async usdcValueOf(token, amount, block) {
         const [settings, price] = await Promise.all([this.getPriceOracle(block), this.priceOf(token, block)]);
         return { value: usdcValue(amount, price.priceX128, settings.usdcDecimals), needsRefresh: price.needsRefresh };

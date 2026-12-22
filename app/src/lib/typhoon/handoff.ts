@@ -15,6 +15,12 @@ function publicRpcUrl(chainId: string): string {
   return PUBLIC_RPC[normalizeChainId(chainId) as ChainId] || "<a Starknet JSON-RPC endpoint>"
 }
 
+/** This app's address (its approval page is #/approve), when running in a browser. */
+function appUrl(): string {
+  if (typeof window === "undefined" || !/^https?:$/.test(window.location.protocol)) return ""
+  return `${window.location.origin}${window.location.pathname}`.replace(/\/+$/, "")
+}
+
 /**
  * The agent.env the human hands to the agent. The agent stores these keys (in its secret store)
  * and uses them as today. They are derived from the owner's vault-keys signature only so the
@@ -25,7 +31,8 @@ export function handoffEnv(
   vault: bigint | undefined,
   viewingKey: bigint | undefined,
   agent: HandoffAgent | undefined,
-  which?: { index: number; label: string }
+  which?: { index: number; label: string },
+  lasoSeed?: bigint
 ): string {
   // The file is for one vault (one agent). A wallet may have several, each with its own file.
   const label = which ? which.label.replace(/[\r\n]+/g, " ").trim() : ""
@@ -55,6 +62,17 @@ export function handoffEnv(
     "# Typhoon's paymaster: sends the agent's transactions and pays their gas. Each one pays its fees",
     "# (the pool's and Typhoon's) out of the vault's private STRK.",
     `TYPHOON_PAYMASTER_URL=${paymasterUrl() || "<Typhoon's paymaster URL>"}`,
+    // Where the agent sends you to approve a purchase (this app's address).
+    ...(appUrl() ? [`TYPHOON_APP_URL=${appUrl()}`] : []),
+    // Real-world purchases (Laso): one wallet on Base per service, all from this seed, so turning a
+    // service on in the guardrails needs no new setup file.
+    ...(lasoSeed !== undefined
+      ? [
+          "# Secret. The agent's wallets on Base for real-world purchases, one per service: they pay",
+          "# with the USDC your guardrails let it bridge there (Guardrails > Real-world).",
+          `TYPHOON_LASO_SEED=${hex(lasoSeed)}`,
+        ]
+      : []),
     "# The agent proves its payments and finds its funds on its own machine, so the viewing key",
     "# never leaves it. Each setting below sends the viewing key to that service, which could then",
     "# read the vault's whole history. Set one only where the agent's machine can't do the work",

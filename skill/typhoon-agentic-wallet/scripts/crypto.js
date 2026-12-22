@@ -70,6 +70,13 @@ export function computeNoteId(channelKey, token, index) {
     return poseidon([TAGS.STRK20_NOTE_ID, channelKey, token, index, 0n]);
 }
 /**
+ * STRK20's nullifier of that note, which the pool records when the note is spent:
+ * `h(NULLIFIER_TAG, ck, token, index, 0, k)`, k the owner's private viewing key.
+ */
+export function computeNullifier(channelKey, token, index, viewingKey) {
+    return poseidon([TAGS.STRK20_NULLIFIER, channelKey, token, index, 0n, viewingKey]);
+}
+/**
  * The one call a bridge out's reserved note may pay, as the registry records it and the vault
  * checks it: `h(RESERVATION_TAG, vault, viewing_key, adapter, token, amount, h(calldata))`.
  */

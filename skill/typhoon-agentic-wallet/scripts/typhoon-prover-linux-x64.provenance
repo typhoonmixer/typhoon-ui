@@ -1,7 +1,0 @@
-typhoon-prover-linux-x64, built 2026-12-06T22:50:37Z by prover/scripts/build.sh
-sha256 6c810d065758b101130769bc4594127e1e32d226653876a73f1dca0ba9c112c9
-sequencer PRIVACY-0.14.4-RC.2 2601eb9e4b122e9263332a0bdc236e83cd2df91d + sequencer-no-debug-info.patch e3973475f92bc8a7099b83ac66a903ec86a9a56e6fa70d4c22cafbe7fdd94854 + sequencer-cairo-2.22.patch 3d341aafc13c83fcbc17ff68fcbba67a7dc10f904f93da76af984d82cbf1e158 (cairo-lang 2.22.0-rc.0, Sierra <= 1.10)
-proving 24d405e319e686f429d751592965fc349157c647 + proving-v2.patch 88132044b4a11cd3369d193d568eaf97d80cd9556b81e1c9445a6fa0d32359d4 + proof2-evm-m20.patch edea288cd382dbd6258820e50408b971fc37e71636fdb63d0000e6993e7e81de
-virtual OS program hash 0x1c7be3225dfb33359b3ba9ffbe1542b7da27879b6d89f47b967e512463fd324 (Starknet 0.14.4, proof version PROOF2)
-rustc 1.94.0-nightly (86a49fd71 2026-01-14), zig 0.17.1 via cargo-zigbuild 0.24.1, glibc >= 2.28, target-cpu x86-64-v3 (AVX2)
-fixture proofs byte-identical to stock V2: 2d2ceb965b0a9183b0ccf5ff73e7aa37f2dd90eff3417afda79e50330cbab6c9  strk20-transfer 3548498613cc471c4c721831d31dae30d81381c11740dff2065fa3b806b8f522  strk20-withdraw 

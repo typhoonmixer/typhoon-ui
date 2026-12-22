@@ -1,7 +1,9 @@
 import {
   BookOpenIcon,
   BotIcon,
+  CandlestickChartIcon,
   CoinsIcon,
+  CreditCardIcon,
   LayersIcon,
   LayoutGridIcon,
   type LucideIcon,
@@ -42,6 +44,8 @@ export const NAV: {
   { page: "guardrails", title: "Guardrails", icon: ShieldCheckIcon, group: "agent" },
   { page: "funding", title: "Funding", icon: CoinsIcon, group: "agent" },
   { page: "positions", title: "DeFi positions", icon: LayersIcon, group: "agent" },
+  { page: "spending", title: "Real-world spending", icon: CreditCardIcon, group: "agent" },
+  { page: "trading", title: "Trading", icon: CandlestickChartIcon, group: "agent" },
   { page: "developer", title: "Agent setup", icon: BookOpenIcon, group: "developers" },
 ]
 
@@ -53,7 +57,10 @@ export const PAGE_TITLES: Record<Page, string> = {
   guardrails: "Guardrails",
   funding: "Funding",
   positions: "DeFi positions",
+  spending: "Real-world spending",
+  trading: "Trading",
   developer: "Agent setup",
+  approve: "Approve a purchase",
 }
 
 function NavGroup({
@@ -173,7 +180,11 @@ export function AppSidebar({ current }: { current: Page }) {
       </SidebarHeader>
       <SidebarContent className="gap-1 px-1 pt-3" role="navigation" aria-label="Main">
         <NavGroup items={NAV.filter((n) => n.group === "console")} current={current} />
-        <NavGroup label={<AgentGroupLabel />} items={NAV.filter((n) => n.group === "agent")} current={current} />
+        <NavGroup
+          label={<AgentGroupLabel />}
+          items={NAV.filter((n) => n.group === "agent")}
+          current={current}
+        />
         <NavGroup label="Setup" items={NAV.filter((n) => n.group === "developers")} current={current} />
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border py-3">

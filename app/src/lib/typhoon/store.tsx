@@ -26,7 +26,7 @@ import {
   decryptGuardrails,
   decryptContacts,
   type Contact,
-  decryptSpendState,
+  decryptAgentRecord,
   stateSlotId,
   encryptGuardrails,
   findAgentKeyIndex,
@@ -38,6 +38,7 @@ import {
   ownerKeysFromSeed,
   decryptAgentName,
   signVaultKeySeed,
+  STRK_TOKEN,
   type VaultActionContext,
   vaultKeysFromSeed,
   viewingKeyFromSeed,
@@ -75,12 +76,33 @@ export interface AgentBalance {
 }
 import { formatUnits, parseUnits } from "@/lib/units"
 import { download, setupFileName, short } from "./format"
-import { type Draft, defaultDraft, draftToContacts, draftToGuardrails, guardrailsToDraft } from "./guardrails"
+import { type Draft, defaultDraft, draftToContacts, draftToGuardrails, draftToProfile, guardrailsToDraft } from "./guardrails"
 import { type AgentTx, readAgentTxs } from "./history"
-import { findKnownToken, networkProtocols } from "./networks"
+import { bridgeOutAdapter, findKnownToken, networkProtocols } from "./networks"
 import { decodeCairoString, parseDecimals } from "./token"
 import { navigate, parsePage } from "@/lib/router"
 import { handoffEnv } from "./handoff"
+import { lasoSeedFromSeed, serviceWalletAddress } from "./core/evm.ts"
+import {
+  type ApprovalRequest,
+  type FoundApproval,
+  intentHash,
+  readApprovals,
+} from "./core/approvals.ts"
+import { decryptProfile } from "./core/contacts.ts"
+import {
+  PENDING_NONE,
+  TRADE_APPROVAL_WALLET,
+  type TradeApprovalRequest,
+  type TradingRules,
+  type TradingView,
+  effectiveRules,
+  freshRecord,
+  fullyAppliesAt,
+  tradeIntentHash,
+  tradingView,
+} from "./core/trading.ts"
+import { serviceByKind } from "./core/services.ts"
 import { readProvider } from "./rpc"
 import { SEED_PREFIX, readSeed, writeSeed } from "./saved-seed"
 import { type ReceiptEvent, savedGuardrailsFor } from "./receipts"
@@ -89,6 +111,8 @@ forgetLegacySettings()
 
 export type StatusKey =
   | "connect"
+  | "trading"
+  | "approve"
   | "vault"
   | "guardrails"
   | "controls"
@@ -142,6 +166,22 @@ export interface VaultEntry {
   guardrailsVersion: bigint
 }
 
+/** The trading agent as the Trading page shows it. */
+export interface TradingSnapshot {
+  view: TradingView
+  /** The rules the owner saved last, when they differ from those in force (a looser change waiting). */
+  saved?: TradingRules
+  /** When the saved rules apply in full (seconds), while they wait. */
+  appliesAt?: bigint
+  /** True before the agent's first trade under these rules. */
+  fresh: boolean
+  /** When it was read (seconds) and its last transaction. */
+  now: bigint
+  lastAt: bigint
+  /** Each held token's mark time, to say how recent its price is. */
+  markedAt: Record<string, bigint>
+}
+
 interface Session {
   account?: WalletAccount
   wallet?: WalletLike
@@ -189,6 +229,11 @@ interface Session {
   limits?: Limits
   /** Decimals of each token with a limit (by hex address), to show the limits in whole tokens. */
   limitDecimals?: Record<string, number>
+  /**
+   * Where the trading agent stands (the Trading page), read with the limits: its trading record
+   * under the rules in force, at the marks the registry kept. Undefined without trading rules.
+   */
+  trading?: TradingSnapshot
   /** The selected vault's next free spend-record slot, found so far (the scan resumes from it). */
   spendNext?: bigint
   /** The agent's transactions read so far, newest first; undefined until read. */
@@ -221,6 +266,37 @@ export interface RegistryState {
 
 export interface TyphoonState {
   settings: NetworkConfig
+  /**
+   * The selected agent's wallet on Base for a real-world service (`SERVICES`), once the connect
+   * signature is in this tab (undefined otherwise: `openServiceWallets` asks for it).
+   */
+  serviceWallet: (kind: number) => string | undefined
+  /** Asks the wallet for the connect signature when this tab has none, to show the service wallets. */
+  openServiceWallets: () => Promise<void>
+  /**
+   * Approves one real-world purchase for one of the owner's agents: signs it with that agent's
+   * owner key (no wallet popup once the tab has the connect signature) and saves it through the
+   * paymaster. True once it is on-chain.
+   */
+  approvePurchase: (request: ApprovalRequest) => Promise<boolean>
+  /**
+   * Approves one buy the trading rules held back (the agent's link): up to its amount, of that
+   * token, once, for a short time. Signed like a purchase approval; true once it is on-chain.
+   */
+  approveTrade: (request: TradeApprovalRequest) => Promise<boolean>
+  /**
+   * The Trading page's controls, saved as a change to the saved guardrails (one wallet signature):
+   * "ask" makes every buy need the owner's OK (tighter: at once); "restart" lifts the drawdown stop
+   * (looser: after the cool-off). Only from the saved rules, with no other unsaved change.
+   */
+  changeTrading: (change: "ask" | "restart") => Promise<boolean>
+  /** Reads the trading agent's standing again (`session.trading`). */
+  refreshTrading: () => Promise<void>
+  /**
+   * The approvals the agent of `vault` can still see for service `kind` (from the oldest that may
+   * still count), read with that agent's viewing key; undefined until the agents are open.
+   */
+  readPurchaseApprovals: (vault: bigint, kind: number) => Promise<FoundApproval[] | undefined>
   session: Readonly<Session>
   connected: boolean
   /** True when a wallet is connected to a chain Typhoon has no deployment on. */
@@ -490,6 +566,17 @@ function saveSeed(owner: bigint, seed: KeySeed): void {
 const SAVED_SEED_MISMATCH = "TY_SAVED_SIGNATURE_MISMATCH"
 
 /** The connect signature for this tab, saved in this browser for the connected wallet. */
+/** Each vault's service wallet addresses, by signature: secp256k1 keys to derive, once. */
+const serviceWallets = new WeakMap<KeySeed, Map<string, string>>()
+function serviceWalletOf(seed: KeySeed, index: number, kind: number): string {
+  let cache = serviceWallets.get(seed)
+  if (!cache) serviceWallets.set(seed, (cache = new Map()))
+  const key = `${index}:${kind}`
+  let address = cache.get(key)
+  if (!address) cache.set(key, (address = serviceWalletAddress(lasoSeedFromSeed(forVault(seed, index)), kind)))
+  return address
+}
+
 function rememberSeed(seed: KeySeed): void {
   session.seed = seed
   if (session.owner !== undefined) saveSeed(session.owner, seed)
@@ -736,6 +823,7 @@ function clearSelectedVault(): void {
   session.balances = undefined
   session.balancesFailed = undefined
   session.limits = undefined
+  session.trading = undefined
   session.spendNext = undefined
   session.history = undefined
   session.historyFailed = undefined
@@ -766,6 +854,7 @@ function clearVaultState(): void {
   session.balances = undefined
   session.balancesFailed = undefined
   session.limits = undefined
+  session.trading = undefined
   session.spendNext = undefined
   session.history = undefined
   session.historyFailed = undefined
@@ -1493,6 +1582,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       }
       if (session.vault !== vault || session.draftDirty) return
       let contacts: Contact[] = []
+      let profile = {}
       try {
         contacts = decryptContacts({
           viewingKey: session.viewingKey,
@@ -1500,10 +1590,11 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           contacts: session.contacts ?? [],
           recipients: g.recipients,
         })
+        profile = decryptProfile({ viewingKey: session.viewingKey, encrypted, contacts: session.contacts ?? [] })
       } catch {
         // Names that don't decrypt are left out; the guardrails stand without them.
       }
-      session.draft = guardrailsToDraft(g, session.currentBlock, (t) => decimals.get(t)!, contacts)
+      session.draft = guardrailsToDraft(g, session.currentBlock, (t) => decimals.get(t)!, contacts, profile)
       session.draftSaved = true
       session.guardrailsShown = saved
     } catch {
@@ -1555,6 +1646,47 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
   }
 
   /**
+   * The trading agent's standing: its record under the rules in force, at the kept marks, its last
+   * trade booked at `fill` (what it really brought), as the agent's next transaction books it.
+   */
+  async function readTrading(
+    r: TyphoonReader,
+    vault: bigint,
+    saved: TradingRules | undefined,
+    record: Parameters<typeof tradingView>[0] | undefined,
+    fill: bigint
+  ): Promise<TradingSnapshot | undefined> {
+    const [block, savedAt, oracle] = await Promise.all([
+      rpc().getBlock("latest"),
+      r.getGuardrailsSavedAt(vault),
+      r.getPriceOracle(),
+    ])
+    const now = BigInt(block.timestamp)
+    const rules = effectiveRules(record?.rules, saved, savedAt, now)
+    if (!rules) return undefined
+    const current = record ?? freshRecord(rules, now)
+    const markets = new Map<bigint, { markX128: bigint; depthUsd: bigint; hasDepth: boolean }>()
+    const markedAt: Record<string, bigint> = {}
+    await Promise.all(
+      current.positions.map(async (p) => {
+        const m = await r.getMarket(p.token)
+        if (m.markX128 === 0n) return
+        markets.set(p.token, m)
+        markedAt[`0x${p.token.toString(16)}`] = m.updatedAt
+      })
+    )
+    const appliesAt = fullyAppliesAt(record?.rules, savedAt, now)
+    return {
+      view: tradingView(current, rules, now, markets, oracle.usdcDecimals, fill),
+      ...(appliesAt !== undefined && saved ? { saved, appliesAt } : {}),
+      fresh: !record,
+      now,
+      lastAt: current.lastAt,
+      markedAt,
+    }
+  }
+
+  /**
    * What the agent has used and what's left: the saved guardrails and its latest spend record,
    * decrypted with the viewing key, run through the derive's own rules (`computeLimits`), as the
    * agent's `limits` does. Read-only; nothing is asked of the wallet.
@@ -1566,6 +1698,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     const encrypted = session.encrypted
     if (vault === undefined || !info || viewingKey === undefined || !encrypted) {
       session.limits = undefined
+      session.trading = undefined
       return
     }
     if (limitsReading === vault) return
@@ -1575,11 +1708,19 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       const identityKey = computeIdentityKey(vault, viewingKey, info.registry)
       let next = session.spendNext ?? 0n
       while (await r.isSlotWritten(stateSlotId(identityKey, next))) next++
-      const state =
+      const { state, trading: record } =
         next === 0n
-          ? GENESIS_STATE
-          : decryptSpendState(identityKey, next - 1n, await r.getStateSlot(stateSlotId(identityKey, next - 1n)))
+          ? { state: GENESIS_STATE, trading: undefined }
+          : decryptAgentRecord(identityKey, next - 1n, await r.getStateSlot(stateSlotId(identityKey, next - 1n)))
       const policy = decryptGuardrails({ owner: info.owner, viewingKey, encrypted })
+      // The record's last trade really brought what its settle wrote under the record's slot.
+      const fill =
+        record && record.pending.kind !== PENDING_NONE
+          ? await r.getTradeFill(stateSlotId(identityKey, next - 1n))
+          : 0n
+      const trading =
+        policy.trading || record ? await readTrading(r, vault, policy.trading, record, fill) : undefined
+      if (session.vault === vault) session.trading = trading
       const block = session.currentBlock ?? BigInt(await rpc().getBlockNumber())
       const decimals: Record<string, number> = {}
       for (const rule of policy.tokenRules)
@@ -1594,7 +1735,10 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
         agentsPaused: session.registryState?.agentsPaused,
       })
     } catch {
-      if (session.vault === vault) session.limits = undefined
+      if (session.vault === vault) {
+        session.limits = undefined
+        session.trading = undefined
+      }
     } finally {
       if (limitsReading === vault) limitsReading = undefined
       force()
@@ -1627,9 +1771,12 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           ? [newest, next]
           : [next > HISTORY_PAGE ? next - HISTORY_PAGE : 0n, next]
       const adapters = new Set(networkProtocols(settings.chainId, settings.registry).available.map((p) => p.adapter))
+      // A bridge out (real-world payments fund the card wallet with one) shows as the bridge's.
+      const bridgeOut = bridgeOutAdapter(settings.chainId)
+      const bridge = bridgeOut !== undefined ? { feeToken: BigInt(STRK_TOKEN), adapter: bridgeOut } : undefined
       const rows =
         to > from
-          ? await readAgentTxs({ provider: rpc(), reader: r, registry: info.registry, pool: info.pool, identityKey, adapters, from, to })
+          ? await readAgentTxs({ provider: rpc(), reader: r, registry: info.registry, pool: info.pool, identityKey, adapters, bridge, from, to })
           : []
       for (const tx of rows) for (const o of tx.out) o.decimals = (await decimalsOf(o.token)) ?? 18
       if (session.vault !== vault) return
@@ -1646,10 +1793,14 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
 
   function handoffFor(agent: AgentKeys | undefined): string {
     const index = session.vaultIndex ?? 0
-    return handoffEnv(settings, session.vault, session.viewingKey, agent, {
-      index,
-      label: vaultName(index),
-    })
+    return handoffEnv(
+      settings,
+      session.vault,
+      session.viewingKey,
+      agent,
+      { index, label: vaultName(index) },
+      session.seed ? lasoSeedFromSeed(forVault(session.seed, index)) : undefined
+    )
   }
 
   async function selectVault(index: number): Promise<void> {
@@ -2174,23 +2325,30 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           // Not an address: draftToGuardrails says so in plain words.
         }
       }
+      const index = session.vaultIndex ?? 0
+      const tokens = {
+        decimalsOf: (token: bigint) => decimals.get(token),
+        nameOf: (token: bigint) => tokenName(`0x${token.toString(16)}`),
+      }
+      // Checked before asking for a signature (the services' wallets come after it).
+      if (!(session.draft.services ?? []).length) draftToGuardrails(session.draft, session.currentBlock, tokens)
+      // Committed to the vault's owner key, and signed with it at the version it replaces.
+      const { ownerPrivateKey } = await ownerAction(index, vault)
+      const seed = session.seed
       const guardrails = draftToGuardrails(
         session.draft,
         session.currentBlock,
-        {
-          decimalsOf: (token) => decimals.get(token),
-          nameOf: (token) => tokenName(`0x${token.toString(16)}`),
-        }
+        tokens,
+        seed ? { walletOf: (kind) => serviceWalletOf(seed, index, kind) } : undefined
       )
-      // Committed to the vault's owner key, and signed with it at the version it replaces.
-      const index = session.vaultIndex ?? 0
-      const { ownerPrivateKey } = await ownerAction(index, vault)
       const encrypted = encryptGuardrails({
         owner: session.info!.owner,
         vaultViewingPublicKey: session.info!.viewingPublicKey,
         guardrails,
         // The names of the wallets on the list, saved (encrypted) with the guardrails.
         contacts: draftToContacts(session.draft),
+        // Where purchases are delivered and receipts go: read-only for the agent.
+        profile: draftToProfile(session.draft),
       })
       const registry = BigInt(settings.registry)
       const version = await reader().getGuardrailsVersion(vault)
@@ -2227,6 +2385,163 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       setStatus("guardrails", errorText(e), "err")
       toast.error("Could not save guardrails", { description: errorText(e) })
+    }
+  }
+
+  /** The connect signature, asked for once when this tab has none, checked against the owner's agents. */
+  async function connectSeed(key: StatusKey): Promise<KeySeed | undefined> {
+    if (session.seed) return session.seed
+    const owner = session.owner
+    if (!session.account || owner === undefined) throw new Error("connect your wallet first")
+    const signature = await signVaultKeySeed(session.account, keysContext())
+    if (session.owner !== owner) throw new Error("your wallet switched accounts. Nothing was changed.")
+    const first = session.vaults?.[0]
+    if (first) {
+      const found = await reader().getVault(ownerKeysFromSeed(forVault(signature, first.index)).ownerPublicKey)
+      if (found !== first.address) throw new Error("this signature doesn’t open your agents. Use the wallet that created them.")
+    }
+    rememberSeed(signature)
+    setStatusState((s) => ({ ...s, [key]: undefined }))
+    force()
+    return signature
+  }
+
+  /** The owner's agent at `vault`, with its keys from the connect signature. */
+  async function agentByVault(vault: bigint, key: StatusKey) {
+    const entry = session.vaults?.find((v) => v.address === vault)
+    if (!entry) throw new Error("this approval is for an agent this wallet doesn’t own. Connect the wallet that created it.")
+    const seed = await connectSeed(key)
+    if (!seed) throw new Error("the signature is needed to approve")
+    const keys = forVault(seed, entry.index)
+    return { entry, seed, viewingKey: viewingKeyFromSeed(keys), ownerKey: ownerKeysFromSeed(keys).ownerKey }
+  }
+
+  async function readPurchaseApprovals(vault: bigint, kind: number): Promise<FoundApproval[] | undefined> {
+    const entry = session.vaults?.find((v) => v.address === vault)
+    if (!entry || !session.seed || !settings.registry) return undefined
+    const keys = forVault(session.seed, entry.index)
+    const wallet = BigInt(serviceWalletOf(session.seed, entry.index, kind))
+    return (await readApprovals(reader(), viewingKeyFromSeed(keys), wallet)).approvals
+  }
+
+  /** How long an approval counts: the agent buys right after it, so a short time is enough. */
+  const APPROVAL_SECONDS = 60n * 60n
+
+  async function approvePurchase(request: ApprovalRequest): Promise<boolean> {
+    if (!settings.registry) return false
+    const intent = request.intent
+    try {
+      const service = serviceByKind(intent.kind)
+      if (!service) throw new Error("this approval is for a service Typhoon doesn’t know. Update the agent’s skill.")
+      const { entry, seed, viewingKey, ownerKey } = await agentByVault(request.vault, "approve")
+      const wallet = BigInt(serviceWalletOf(seed, entry.index, intent.kind))
+      const found = await readApprovals(reader(), viewingKey, wallet)
+      const hash = intentHash(intent)
+      const now = BigInt(Math.floor(Date.now() / 1000))
+      const already = found.approvals.find((a) => a.intentHash === hash && !a.used && a.expiresAt >= now)
+      if (already) {
+        setStatus("approve", `Already approved. ${entry.label} can buy it until ${new Date(Number(already.expiresAt) * 1000).toLocaleTimeString()}.`, "ok")
+        return true
+      }
+      if (found.free === undefined)
+        throw new Error(`${entry.label} has too many approvals it hasn’t used yet for ${service.name}. Let it finish those purchases first.`)
+      const registry = BigInt(settings.registry)
+      const call = ownerCalls.approvePurchase({
+        chainId: settings.chainId,
+        ownerPrivateKey: ownerKey,
+        registry,
+        viewingKey,
+        wallet,
+        n: found.free,
+        maxUsdc: intent.maxUsdc,
+        expiresAt: now + APPROVAL_SECONDS,
+        intentHash: hash,
+      })
+      const ok = await send(call, "approve", "Approve purchase", undefined, { agent: entry.label })
+      if (ok) setStatus("approve", `Approved. ${entry.label} can buy it within the next hour, once.`, "ok")
+      return ok
+    } catch (e) {
+      setStatus("approve", errorText(e), "err")
+      return false
+    }
+  }
+
+  async function changeTrading(change: "ask" | "restart"): Promise<boolean> {
+    if (!session.draftSaved || session.draftDirty || !session.draft.trading) {
+      setStatus(
+        "trading",
+        session.draftDirty
+          ? "You have unsaved changes on the Guardrails page. Save or undo them first."
+          : "Show the saved rules first (one signature), then try again.",
+        "err"
+      )
+      return false
+    }
+    const before = JSON.parse(JSON.stringify(session.draft)) as Draft
+    const tr = session.draft.trading
+    if (change === "ask") tr.mode = "ask"
+    else tr.restart = (BigInt(tr.restart || "0") + 1n).toString()
+    session.draftDirty = true
+    session.draftSaved = false
+    force()
+    await saveGuardrails()
+    if (!session.draftSaved) {
+      // Not saved: the draft goes back to the saved rules.
+      session.draft = before
+      session.draftDirty = false
+      session.draftSaved = true
+      // Why it wasn't saved is in the save's own status (shown on the Trading page too).
+      force()
+      return false
+    }
+    setStatus(
+      "trading",
+      change === "ask"
+        ? "Done. Every buy now needs your OK."
+        : "Restart saved. It applies once your wait for looser changes has passed.",
+      "ok"
+    )
+    await readLimits()
+    return true
+  }
+
+  /** How long a buy approval counts: the agent buys right after it, and prices move. */
+  const TRADE_APPROVAL_SECONDS = 30n * 60n
+
+  async function approveTrade(request: TradeApprovalRequest): Promise<boolean> {
+    if (!settings.registry) return false
+    try {
+      const { entry, viewingKey, ownerKey } = await agentByVault(request.vault, "approve")
+      const wallet = TRADE_APPROVAL_WALLET
+      const found = await readApprovals(reader(), viewingKey, wallet)
+      const hash = tradeIntentHash(request.token)
+      const now = BigInt(Math.floor(Date.now() / 1000))
+      const already = found.approvals.find(
+        (a) => a.intentHash === hash && !a.used && a.expiresAt >= now && a.maxUsdc >= request.maxUsdc
+      )
+      if (already) {
+        setStatus("approve", `Already approved. ${entry.label} can buy until ${new Date(Number(already.expiresAt) * 1000).toLocaleTimeString()}.`, "ok")
+        return true
+      }
+      if (found.free === undefined)
+        throw new Error(`${entry.label} has too many buy approvals it hasn’t used yet. Wait until they expire (30 minutes), then approve again.`)
+      const call = ownerCalls.approvePurchase({
+        chainId: settings.chainId,
+        ownerPrivateKey: ownerKey,
+        registry: BigInt(settings.registry),
+        viewingKey,
+        wallet,
+        n: found.free,
+        maxUsdc: request.maxUsdc,
+        expiresAt: now + TRADE_APPROVAL_SECONDS,
+        intentHash: hash,
+      })
+      const ok = await send(call, "approve", "Approve buy", undefined, { agent: entry.label })
+      if (ok) setStatus("approve", `Approved. ${entry.label} can make this buy within the next 30 minutes, once.`, "ok")
+      return ok
+    } catch (e) {
+      setStatus("approve", errorText(e), "err")
+      return false
     }
   }
 
@@ -2290,6 +2605,26 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
 
   const value: TyphoonState = {
     settings,
+    serviceWallet: (kind: number) =>
+      session.seed ? serviceWalletOf(session.seed, session.vaultIndex ?? 0, kind) : undefined,
+    approvePurchase,
+    approveTrade,
+    changeTrading,
+    refreshTrading: readLimits,
+    readPurchaseApprovals,
+    openServiceWallets: async () => {
+      if (session.seed || !session.vault || !session.info) return
+      setBusy((b) => ({ ...b, guardrails: true }))
+      try {
+        await vaultSeed("guardrails")
+        setStatusState((s) => ({ ...s, guardrails: undefined }))
+        force()
+      } catch (e) {
+        setStatus("guardrails", `Couldn’t open the service wallets: ${errorText(e)}`, "err")
+      } finally {
+        setBusy((b) => ({ ...b, guardrails: false }))
+      }
+    },
     session,
     connected: session.owner !== undefined,
     unsupportedNetwork: session.owner !== undefined && !settings.registry,

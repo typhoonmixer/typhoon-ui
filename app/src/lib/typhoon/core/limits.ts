@@ -28,6 +28,7 @@ import {
   decodeSpendState,
   hasUsdcLimits,
 } from "./guardrails.ts";
+import { type TradingRecord, decodeAgentRecord } from "./trading.ts";
 
 const big = (x: BigNumberish): bigint => BigInt(num.toHex(x));
 const hexOf = (x: bigint): string => `0x${x.toString(16)}`;
@@ -60,6 +61,12 @@ export function decryptGuardrails(p: {
 export function decryptSpendState(identityKey: bigint, index: bigint, slot: StateSlot): SpendState {
   if (slot.salt === 0n) throw new TyphoonError("TY_STATE_MALFORMED", `slot ${index} was never written`);
   return decodeSpendState(decryptStateWords(slot.encState, identityKey, index, slot.salt));
+}
+
+/** Decrypts slot `index` of the agent's record whole: the spend state and, while trading rules are in force, the trading record. */
+export function decryptAgentRecord(identityKey: bigint, index: bigint, slot: StateSlot): { state: SpendState; trading?: TradingRecord } {
+  if (slot.salt === 0n) throw new TyphoonError("TY_STATE_MALFORMED", `slot ${index} was never written`);
+  return decodeAgentRecord(decryptStateWords(slot.encState, identityKey, index, slot.salt));
 }
 
 /** What one payment or interaction does, as the agent declares it (`GuardedPayment` without its slot). */

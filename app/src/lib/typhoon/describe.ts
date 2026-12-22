@@ -84,6 +84,27 @@ export function describeDraft(
       : `${who} can’t make withdrawals.`,
   })
   lines.push(describeProtocols(d.protocols, who))
+  const tr = d.trading
+  if (tr) {
+    const tokens = tr.tokens.filter((x) => x.trim()).map((x) => tokenName?.(x) ?? shortAddr(x))
+    const what =
+      tr.list === "allow"
+        ? tokens.length
+          ? `only ${tokens.join(", ")}`
+          : "nothing yet (add tokens)"
+        : tokens.length
+          ? `any token except ${tokens.join(", ")}`
+          : "any token Typhoon can price"
+    const ok =
+      tr.mode === "ask"
+        ? "It asks you before every buy."
+        : `It buys on its own up to $${(tr.autoUpTo || "?").replace(/^\$/, "")} and asks you above.`
+    lines.push({
+      label: "Trading",
+      text: `${who} may buy ${what} with USDC, from $${(tr.bank || "?").replace(/^\$/, "")} of trading money, and sell back to USDC. ${ok}${tr.onlyTrade ? ` It can’t pay or withdraw anything.` : ""} Stops and loss limits are checked in every trade.`,
+      tone: tr.list === "allow" && !tokens.length ? "warn" : undefined,
+    })
+  }
   lines.push({
     label: "Until",
     text:

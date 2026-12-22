@@ -7,12 +7,15 @@ export const PAGES = [
   "guardrails",
   "funding",
   "positions",
+  "spending",
+  "trading",
   "developer",
+  "approve",
 ] as const
 export type Page = (typeof PAGES)[number]
 
-/** The two panes of the Guardrails page. Default is general. */
-export type GuardrailsTab = "general" | "defi"
+/** The panes of the Guardrails page. Default is general. */
+export type GuardrailsTab = "general" | "defi" | "real-world" | "trading"
 
 /** The page a location hash points to. A query string (e.g. #/guardrails?tab=defi) is ignored. */
 export function parsePage(hash: string): Page {
@@ -29,11 +32,11 @@ export function parsePage(hash: string): Page {
 export function parseGuardrailsTab(hash: string): GuardrailsTab {
   const i = hash.indexOf("?")
   const tab = new URLSearchParams(i >= 0 ? hash.slice(i + 1) : "").get("tab")
-  return tab === "defi" ? "defi" : "general"
+  return tab === "defi" || tab === "real-world" || tab === "trading" ? tab : "general"
 }
 
 export function guardrailsHash(tab: GuardrailsTab): string {
-  return tab === "defi" ? "#/guardrails?tab=defi" : "#/guardrails"
+  return tab === "general" ? "#/guardrails" : `#/guardrails?tab=${tab}`
 }
 
 /** The two ways to add funds on the Funding page. Default is a deposit from the owner's wallet. */

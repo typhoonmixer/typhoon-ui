@@ -29,6 +29,12 @@
 //   typhoon-agent arcx markets | orders | buy|sell --market <id> --price <steps> --lots <n> [--now] | cancel --order <id>
 //   typhoon-agent offmarket fund --to <OFFMARKET deposit address> --amount <USDC base units> | return [--amount <n>] | claim --tx <hash>
 //   (every troves/opus/supervega/arcx command also takes --nonce <n>: another shadow account of the same app)
+//   typhoon-agent wallets | approvals | shop check | card buy|show|list|balance|record|cancel | orders
+//                 | giftcard | reloadable | subscriptions check | payout | payout-status | payout-recipients
+//                 | pay-bill | bank-recipients | push | laso-link | ledger | profile
+//   (real-world payments through Laso, ./shop.js: prepaid cards, gift cards, subscriptions and payouts,
+//   each service paid from its own wallet on Base, which a bridge out from the vault funds just in
+//   time, under the owner's rules for that service and, when they ask for it, their approval)
 //
 // Every command prints one JSON object: { ok: true, ... } or { ok: false, code, reason, final }.
 // Configuration comes from the environment (see `skill/typhoon-agentic-wallet/SKILL.md`). Keys are never
@@ -87,23 +93,30 @@
 // TYPHOON_SCREENING_URL is set: it has them proven by Starkscan's STRK20 prover relay.
 import { accessSync, chmodSync, constants as fsConstants, existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Contract, RpcProvider, shortString } from "starknet";
-import { TyphoonAgent, createAgentPrivateTransfers, } from "./agent.js";
+import { Contract, shortString } from "starknet";
+import { rpcProvider } from "./rpc.js";
+import { TyphoonAgent, createAgentPrivateTransfers, staleInputsFrom, } from "./agent.js";
 import { getAgentFee, getOpenNoteScreeningPolicy, poolScreeningRefusalFrom } from "./chain.js";
 import { TyphoonError, typhoonErrorFrom } from "./guardrails.js";
 import { limitsReport } from "./limits.js";
 import { LocalProofProvider, sha256File } from "./local-prover.js";
-import { MAINNET, avnuSwap, bridgeInClaim, bridgeInInstructions, bridgeOut, cctpChain, ekuboSwap, endurStake, evmAddress, parseAdapterCalldata, protocolById, protocolsFor, vesuLend, vesuUnlend, } from "./protocols.js";
-import { PROVER_SHA256 } from "./prover-pins.js";
-import { redact, secretForms, urlSecretForms } from "./redact.js";
+import { MAINNET, PRIVACY_BRIDGE, avnuSwap, bridgeInClaim, bridgeInInstructions, bridgeOut, cctpChain, cctpMaxFee, ekuboSwap, endurStake, evmAddress, parseAdapterCalldata, protocolById, protocolsFor, vesuLend, vesuUnlend, } from "./protocols.js";
+import { PROVER_FILES, PROVER_SHA256, proverPlatform } from "./prover-pins.js";
+import { redact, redactCardNumbers, redactTokens, secretForms, urlSecretForms, withoutCardData } from "./redact.js";
 import { arcxCancel, arcxLimitOrder, arcxMarketOrder, arcxMarkets, arcxOpenOrders, opusBorrow, opusClose, opusDeposit, opusOpen, opusRepay, opusTroves, opusWithdraw, supervegaBuy, supervegaClaim, supervegaExercise, supervegaMarkets, trovesClaim, trovesDeposit, trovesPosition, trovesStrategies, trovesVault, trovesWithdraw, } from "./apps.js";
 import { appNameFelt, parseCollect, parseShadowCalls, shadowAccountState, vaultShadowAccount } from "./shadow.js";
 import { PaymasterProofProvider } from "./paymaster-prover.js";
-import { Paymaster, TransactionUnconfirmedError } from "./submitter.js";
+import { Paymaster, ProofRejectedError, TransactionUnconfirmedError } from "./submitter.js";
+import { SHOP_COMMANDS, shopCommand } from "./shop.js";
+import { evmAddressOf, lasoSeedOf, serviceWalletKey } from "./evm.js";
+import { SERVICES } from "./services.js";
+import { LasoError } from "./laso.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 /** The agent's secrets: scrubbed from everything printed, never echoed in an error. */
-const SECRETS = ["TYPHOON_VIEWING_KEY", "TYPHOON_AGENT_KEY"];
+const SECRETS = ["TYPHOON_VIEWING_KEY", "TYPHOON_AGENT_KEY", "TYPHOON_LASO_SEED"];
 /** Service URLs, which often carry an API key: their credential parts are scrubbed too. */
-const SERVICE_URLS = ["TYPHOON_RPC_URL", "TYPHOON_PROVER_URL", "TYPHOON_DISCOVERY_URL", "TYPHOON_SCREENING_URL", "TYPHOON_PAYMASTER_URL"];
+const SERVICE_URLS = ["TYPHOON_RPC_URL", "TYPHOON_PROVER_URL", "TYPHOON_DISCOVERY_URL", "TYPHOON_SCREENING_URL", "TYPHOON_PAYMASTER_URL", "TYPHOON_BASE_RPC_URL"];
 const REDACT = [
     ...new Set([...secretForms(SECRETS.map((name) => process.env[name])), ...urlSecretForms(SERVICE_URLS.map((name) => process.env[name]))]),
 ].sort((a, b) => b.length - a.length);
@@ -184,9 +197,9 @@ async function loadStrk20() {
     return strk20Loaded;
 }
 /**
- * The skill's own prover: `typhoon-prover-<platform>-<arch>` next to this script, run only if its
- * SHA-256 is the one pinned when the skill was built (a swapped or damaged binary is refused, and
- * never made executable). Another binary needs TYPHOON_PROVER_BINARY and its SHA-256 in
+ * The skill's own prover: this OS's build (PROVER_FILES, e.g. typhoon-prover-macos-arm64), which
+ * `install` downloads next to this script; run only if its SHA-256 is the one pinned in
+ * prover-pins.js (a swapped or damaged binary is refused, and never made executable). Another binary needs TYPHOON_PROVER_BINARY and its SHA-256 in
  * TYPHOON_PROVER_SHA256. It reads the block's state from TYPHOON_RPC_URL.
  */
 /** A STRK20 screening service the local prover asks (TYPHOON_SCREENING_URL); none by default. */
@@ -194,11 +207,15 @@ function screeningServiceUrl() {
     return env("TYPHOON_SCREENING_URL", false) || undefined;
 }
 function localProver(strk20, chainId, screeningUrl) {
-    const platform = `${process.platform}-${process.arch}`;
+    const platform = proverPlatform();
     const custom = env("TYPHOON_PROVER_BINARY", false);
-    const binary = custom || fileURLToPath(new URL(`./typhoon-prover-${platform}`, import.meta.url));
+    const file = PROVER_FILES[platform];
+    if (!custom && !file) {
+        throw new Error(`no local prover is built for ${platform}; set TYPHOON_PROVER_URL to a STRK20 proving service`);
+    }
+    const binary = custom || fileURLToPath(new URL(`./${file}`, import.meta.url));
     if (!existsSync(binary)) {
-        throw new Error(`no local prover for ${platform} (${binary}); set TYPHOON_PROVER_URL to a STRK20 proving service`);
+        throw new Error(`no local prover for ${platform} (${binary}): run \`node scripts/typhoon-agent.mjs install\`, or set TYPHOON_PROVER_URL to a STRK20 proving service`);
     }
     const pinned = (custom ? env("TYPHOON_PROVER_SHA256", false) : PROVER_SHA256[platform])?.toLowerCase().replace(/^0x/, "");
     if (!pinned) {
@@ -255,7 +272,7 @@ async function discoveryProvider(pool, provingBlock) {
         import("@starkware-libs/starknet-privacy-sdk/testing"),
         import("@starkware-libs/starknet-privacy-sdk/abi"),
     ]));
-    const atProvingBlock = new RpcProvider({ nodeUrl: env("TYPHOON_RPC_URL"), blockIdentifier: Number(provingBlock) });
+    const atProvingBlock = rpcProvider(env("TYPHOON_RPC_URL"), { blockIdentifier: Number(provingBlock) });
     const contract = new Contract({ abi: PrivacyPoolABI, address: pool, providerOrAccount: atProvingBlock }).typedv2(PrivacyPoolABI);
     // At most 4 reads at once, each retried (discovery otherwise sends one read per note at once,
     // which a public node answers with rate-limit errors). The SDK's limiter wraps the pool in a
@@ -285,9 +302,17 @@ function isLoopback(url) {
         return false;
     }
 }
-function print(value) {
-    const text = JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? `0x${v.toString(16)}` : v), 2);
-    console.log(redact(text, REDACT));
+/**
+ * Prints a command's answer, scrubbed. What a real-world payment command prints is also scrubbed of
+ * card data (numbers, CVVs, gift card codes) unless the command exists to show it (`reveal`: `card
+ * show`, `giftcard show`), and Laso's bearer tokens never print.
+ */
+function print(value, opts = {}) {
+    const scrubbed = opts.laso && !opts.reveal ? withoutCardData(value) : value;
+    let text = JSON.stringify(scrubbed, (_k, v) => (typeof v === "bigint" ? `0x${v.toString(16)}` : v), 2);
+    if (opts.laso && !opts.reveal)
+        text = redactCardNumbers(text);
+    console.log(redactTokens(redact(text, REDACT)));
 }
 /**
  * The chain the node serves. With TYPHOON_CHAIN_ID set, they must agree: a vault's signatures
@@ -306,7 +331,7 @@ async function chainIdOf(provider) {
     return configured || served;
 }
 async function agentFromEnv() {
-    const provider = new RpcProvider({ nodeUrl: env("TYPHOON_RPC_URL") });
+    const provider = rpcProvider(env("TYPHOON_RPC_URL"));
     const viewingKey = secret("TYPHOON_VIEWING_KEY");
     const agentPrivateKey = secret("TYPHOON_AGENT_KEY");
     const chainId = await chainIdOf(provider);
@@ -318,6 +343,8 @@ async function agentFromEnv() {
         viewingKey,
         agentPrivateKey,
         chainId,
+        // For the owner's approval links (a buy the trading rules hold back).
+        appUrl: env("TYPHOON_APP_URL", false) || undefined,
     });
     return { agent, provider, chainId };
 }
@@ -394,7 +421,15 @@ async function wire(agent, provider, chainId, screening = false, at) {
         provingProvider,
         discoveryProvider: await discoveryProvider(pool, status.provingBlock),
     });
-    return { privateTransfers: privateTransfers, paymaster: paymaster(), status, open: strk20.Open };
+    return {
+        privateTransfers: privateTransfers,
+        paymaster: paymaster(),
+        status,
+        open: strk20.Open,
+        // A note spent by a move the proving block does not see yet (a shadow call, a claim, a
+        // release, the owner's own transaction): the agent waits for it, then wires again here.
+        rewire: () => wire(agent, provider, chainId, screening),
+    };
 }
 /**
  * Proves and settles one payment, contract interaction or bridge out's reservation; resolves once
@@ -469,6 +504,128 @@ function releaseCommand(reservation, chain) {
         `--max-fee ${b.maxFee}`,
         ...(b.minFinalityThreshold === 1000n ? ["--fast"] : []),
     ].join(" ");
+}
+/**
+ * A bridge out (`bridge-out`): reserves the amount under the guardrails, then sends it. Returns what
+ * it did; if the reservation settled but the sending failed, the error carries `bridge` (what was
+ * reserved, the `bridge-release` command, and the reservation itself) and the funds stay reserved.
+ */
+async function sendBridgeOut(agent, provider, chainId, request) {
+    protocolById(chainId, "bridge-out");
+    const intent = await bridgeOut(request);
+    // Refused here if the guardrails refuse it (protocol, withdrawals, recipient, limits).
+    await agent.checkGuardrails(agent.plan(await agent.status(), intent));
+    const screening = await screeningNeeded(provider);
+    const reserved = await settle(agent, provider, chainId, intent, screening);
+    const reservation = agent.reservationOf(reserved.plan);
+    const summary = {
+        chain: intent.chain,
+        to: `0x${intent.mintRecipient.toString(16).padStart(40, "0")}`,
+        amount: intent.amount.toString(),
+        maxFee: intent.maxFee.toString(),
+        reserveTransaction: reserved.transactionHash,
+    };
+    try {
+        const receipt = await provider.getTransactionReceipt(reserved.transactionHash);
+        const block = BigInt(receipt.block_number ?? 0);
+        const { transactionHash } = await release(agent, provider, chainId, reservation, block);
+        return { ...summary, transactionHash };
+    }
+    catch (error) {
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+            bridge: { ...summary, reserved: true, retry: releaseCommand(reservation, intent.chain), reservation },
+        });
+    }
+}
+/** A reservation as an order file keeps it (numbers as strings), back to what `release` takes. */
+function reservationFrom(saved) {
+    const b = saved.bridge;
+    return {
+        noteId: BigInt(saved.noteId),
+        bridge: {
+            adapter: BigInt(b.adapter),
+            token: BigInt(b.token),
+            amount: BigInt(b.amount),
+            mintRecipient: BigInt(b.mintRecipient),
+            maxFee: BigInt(b.maxFee),
+            minFinalityThreshold: BigInt(b.minFinalityThreshold),
+            destinationDomain: BigInt(b.destinationDomain),
+            noteId: BigInt(b.noteId),
+        },
+    };
+}
+/** The Starknet side, opened only when a real-world payment command must bridge. */
+let starknetOpened;
+const starknet = () => (starknetOpened ??= agentFromEnv());
+/**
+ * What bridging so that at least `needed` (base units) arrives on Base takes: the amount A with
+ * A - Circle's fee cap for A >= needed, sent fast (seconds) with Circle's forwarding (no ETH needed
+ * on Base). The guardrails derive counts A.
+ */
+async function bridgePlan(needed) {
+    const route = { source: PRIVACY_BRIDGE.STARKNET_DOMAIN, destination: cctpChain("base").domain, forward: true };
+    let amount = needed;
+    let maxFee = 0n;
+    for (let i = 0; i < 5; i++) {
+        maxFee = await cctpMaxFee(route, amount, PRIVACY_BRIDGE.FAST);
+        if (amount - maxFee >= needed)
+            return { amount, maxFee };
+        amount = needed + maxFee;
+    }
+    throw new Error("Circle's fee quote kept moving; try again");
+}
+const usdcDollars = (units) => `${units / 1000000n}.${((units % 1000000n) / 10000n).toString().padStart(2, "0")}`;
+/**
+ * Bridges USDC to a service's wallet on Base so that at least `needed` arrives, never more than
+ * `cap` (what the owner lets this purchase bridge: their approval, or what the agent may spend on
+ * its own).
+ */
+async function fundWallet(needed, wallet, cap) {
+    const { agent, provider, chainId } = await starknet();
+    if (chainId !== "SN_MAIN")
+        throw new Error(`real-world payments are on Starknet mainnet; TYPHOON_RPC_URL serves ${chainId}`);
+    const { amount, maxFee } = await bridgePlan(needed);
+    if (cap !== undefined && amount > cap)
+        throw new LasoError("BRIDGE_ABOVE_APPROVAL", `Circle's fee rose: bridging $${usdcDollars(amount)} is above the $${usdcDollars(cap)} this purchase may bridge. Cancel the order (typhoon-agent card cancel --order <id>) and start it again`, { final: true, charged: false });
+    return sendBridgeOut(agent, provider, chainId, { chain: "base", to: wallet, amount, fast: true, maxFee });
+}
+/** The owner's real-world services and shopping profile, decrypted (any chain). */
+async function realWorld() {
+    const { agent } = await starknet();
+    return agent.realWorld();
+}
+/** The owner's approvals for a service's wallet, as the derive sees them. */
+async function purchaseApprovals(rule, value, intentHash) {
+    const { agent } = await starknet();
+    return agent.purchaseApproval(rule, value, undefined, intentHash);
+}
+/** Sends a bridge out an order reserved earlier (its saved reservation). */
+async function releaseReservation(saved) {
+    const { agent, provider, chainId } = await starknet();
+    const reservation = reservationFrom(saved);
+    const { transactionHash } = await release(agent, provider, chainId, reservation);
+    return { transactionHash, amount: reservation.bridge.amount.toString(), maxFee: reservation.bridge.maxFee.toString() };
+}
+/** The agent's private config folder (orders, ledger, Laso sign-in): typhoon-agent.mjs sets it. */
+function configDir() {
+    if (process.env.TYPHOON_CONFIG_DIR)
+        return process.env.TYPHOON_CONFIG_DIR;
+    if (process.env.TYPHOON_HOME)
+        return process.env.TYPHOON_HOME;
+    return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "typhoon-agentic-wallet");
+}
+/** The agent's wallets on Base, one per real-world service: a Starknet payment must never go to one of those numbers. */
+function serviceWalletNumbers() {
+    const text = env("TYPHOON_LASO_SEED", false);
+    if (!text)
+        return new Set();
+    try {
+        const seed = lasoSeedOf(text);
+        return new Set(SERVICES.map((s) => BigInt(evmAddressOf(serviceWalletKey(seed, s.kind)))));
+    }
+    catch {
+        return new Set();
+    }
 }
 /** OFFMARKET (Polymarket): its STRK20 contracts are the Privacy Bridge's, to and from Polygon. */
 function offmarketCommand(argv) {
@@ -705,7 +862,35 @@ const APP_ACTIONS = {
 };
 async function main(argv) {
     const [command, ...args] = offmarketCommand(argv);
-    const { agent, provider, chainId } = await agentFromEnv();
+    if (SHOP_COMMANDS.has(command)) {
+        await shopCommand(command, args, {
+            env,
+            print: (value, opts = {}) => print(value, { ...opts, laso: true }),
+            failureOf,
+            configDir: configDir(),
+            realWorld,
+            approvals: purchaseApprovals,
+            bridgePlan,
+            fundWallet,
+            releaseReservation,
+            vault: env("TYPHOON_VAULT"),
+            get appUrl() {
+                const url = env("TYPHOON_APP_URL", false);
+                if (!url)
+                    throw Object.assign(new LasoError("APP_URL_MISSING", "your setup file does not say where the Typhoon app is (TYPHOON_APP_URL), so the approval link cannot be made", { final: true }), {
+                        tellHuman: 'To approve my purchases I need a newer setup file: open the Typhoon app, go to Agents, choose me, click "Download setup file" and tell me when it\'s downloaded.',
+                    });
+                return url;
+            },
+            mainnet: async () => {
+                const { chainId } = await starknet();
+                if (chainId !== "SN_MAIN")
+                    throw new Error(`real-world payments are on Starknet mainnet; TYPHOON_RPC_URL serves ${chainId}`);
+            },
+        });
+        return;
+    }
+    const { agent, provider, chainId } = await (starknetOpened = agentFromEnv());
     switch (command) {
         case "status": {
             const [status, agentFee, health, privatePayments] = await Promise.all([
@@ -767,6 +952,10 @@ async function main(argv) {
         case "withdraw": {
             // --to is an address or the owner's name for an allowed recipient ("john").
             const to = await agent.resolveRecipient(flag(args, "to"));
+            // A service wallet is an address on Base: on Starknet nobody holds the same number.
+            if (serviceWalletNumbers().has(BigInt(to.address))) {
+                throw new Error("that is one of your wallets on Base for real-world purchases, not a Starknet address: money sent there on Starknet would be lost. A purchase bridges what it needs there by itself (typhoon-agent card buy, giftcard buy, ...)");
+            }
             const intent = {
                 kind: command,
                 token: flag(args, "token"),
@@ -809,35 +998,23 @@ async function main(argv) {
             return;
         }
         case "bridge-out": {
-            protocolById(chainId, "bridge-out");
-            const intent = await bridgeOut({
+            const request = {
                 chain: flag(args, "chain"),
                 to: flag(args, "to"),
                 amount: amountFlag(args, "amount"),
                 fast: hasFlag(args, "fast"),
                 maxFee: optionalAmountFlag(args, "max-fee"),
-            });
-            // Refused here if the guardrails refuse it (protocol, withdrawals, recipient, limits).
-            await agent.checkGuardrails(agent.plan(await agent.status(), intent));
-            const screening = await screeningNeeded(provider);
-            const reserved = await settle(agent, provider, chainId, intent, screening);
-            const reservation = agent.reservationOf(reserved.plan);
-            const summary = {
-                chain: intent.chain,
-                to: `0x${intent.mintRecipient.toString(16).padStart(40, "0")}`,
-                amount: intent.amount.toString(),
-                maxFee: intent.maxFee.toString(),
-                reserveTransaction: reserved.transactionHash,
             };
             try {
-                const receipt = await provider.getTransactionReceipt(reserved.transactionHash);
-                const block = BigInt(receipt.block_number ?? 0);
-                const { transactionHash } = await release(agent, provider, chainId, reservation, block);
+                const done = await sendBridgeOut(agent, provider, chainId, request);
                 // The recipient gets the amount less Circle's fees (at most maxFee), in seconds (--fast) or minutes.
-                print({ ok: true, transactionHash, ...summary });
+                print({ ok: true, ...done });
             }
             catch (error) {
-                print({ ...failureOf(error), ...summary, reserved: true, retry: releaseCommand(reservation, intent.chain) });
+                if (!error?.bridge)
+                    throw error;
+                const { reservation: _r, ...reserved } = error.bridge;
+                print({ ...failureOf(error), ...reserved });
                 process.exitCode = 1;
             }
             return;
@@ -980,7 +1157,7 @@ async function main(argv) {
             await appCommand(command, args, agent, provider, chainId);
             return;
         default:
-            throw new Error("usage: typhoon-agent status | limits | protocols | transfer | withdraw | swap | stake | lend | unlend | interact | bridge-out | bridge-release | bridge-in | claim | shadow-account | shadow-fund | shadow-call | troves | opus | supervega | arcx | offmarket (see SKILL.md)");
+            throw new Error("usage: typhoon-agent status | limits | protocols | transfer | withdraw | swap | stake | lend | unlend | interact | bridge-out | bridge-release | bridge-in | claim | shadow-account | shadow-fund | shadow-call | troves | opus | supervega | arcx | offmarket | card-wallet | shop | card | orders | giftcard | payout | payout-status | pay-bill | bank-recipients | reloadable | laso-link | ledger | profile (see SKILL.md)");
     }
 }
 /** An address as 0x hex, for printing once settled: it never throws (that would print ok: false). */
@@ -993,7 +1170,7 @@ function hexAddress(x) {
     }
 }
 /** Refusals after which running the same command again can succeed. */
-const RETRYABLE = new Set(["TY_SLOT_USED", "TY_OUTPUT_BELOW_MINIMUM", "TY_PRICE_STALE", "TY_MIN_OUT_TOO_LOW"]);
+const RETRYABLE = new Set(["TY_SLOT_USED", "TY_OUTPUT_BELOW_MINIMUM", "TY_PRICE_STALE", "TY_MIN_OUT_TOO_LOW", "TY_TRADE_EXPIRED"]);
 /** A screening verdict in a prover's refusal (STRK20 SDK's mapping), plainly. */
 function screeningVerdictFrom(error) {
     if (!(error instanceof Error) || error.name !== "ProvingServiceError" || !strk20Loaded?.screeningErrorFromProvingError)
@@ -1011,6 +1188,9 @@ function screeningVerdictFrom(error) {
 }
 /** What a failed command prints. */
 function failureOf(error) {
+    if (error instanceof LasoError) {
+        return { ok: false, code: error.code, reason: error.message, final: error.final, ...(error.charged === false ? { charged: false } : {}), ...(error.tellHuman ? { tellHuman: error.tellHuman } : {}) };
+    }
     if (error instanceof Error && error.name === "ScreenedProofError") {
         // The paymaster's screened proof: final unless trying again can succeed at no extra cost.
         if (error.code === "TY_SCREENING_UNAVAILABLE")
@@ -1019,6 +1199,21 @@ function failureOf(error) {
     }
     const refusal = typhoonErrorFrom(error);
     const screening = screeningVerdictFrom(error) ?? poolScreeningRefusalFrom(error);
+    const stale = staleInputsFrom(error);
+    if (stale) {
+        // Still behind after the agent waited: nothing was proven or sent; the same command works later.
+        return { ok: false, code: "NOTES_SETTLING", reason: stale.message, final: false };
+    }
+    if (error instanceof ProofRejectedError) {
+        // The network refused this prover's proof: nothing was sent, and only a newer skill helps.
+        return {
+            ok: false,
+            code: error.code,
+            reason: error.message,
+            final: true,
+            tellHuman: "Starknet refused my transaction's proof: Nothing was sent or paid. I need the skill's latest release (then I run install again)",
+        };
+    }
     if (error instanceof TransactionUnconfirmedError) {
         // Sent, result unknown: never retried blindly (it may still settle).
         return { ok: false, code: "UNCONFIRMED", transactionHash: error.transactionHash, reason: error.message, final: true };
@@ -1028,7 +1223,11 @@ function failureOf(error) {
         // not match the chain. Only a lost race, a price that moved before a swap settled (the
         // command quotes again), an oracle price that is briefly out of date, and a swap the
         // reference prices value below its input (they lag a fast market) are retryable.
-        return { ok: false, code: refusal.code, reason: refusal.message, final: !RETRYABLE.has(refusal.code) };
+        // A buy the trading rules hold back: the owner's approval of it lets it through.
+        const approval = refusal.approvalLink
+            ? { approvalLink: refusal.approvalLink, tellHuman: `This buy needs your approval (${refusal.message.replace(/^TY_[A-Z_]+: /, "")}). Open this link to approve it: ${refusal.approvalLink}` }
+            : {};
+        return { ok: false, code: refusal.code, reason: refusal.message, final: !RETRYABLE.has(refusal.code), ...approval };
     }
     if (screening)
         return { ok: false, ...screening };

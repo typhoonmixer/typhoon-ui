@@ -1,0 +1,153 @@
+// The real-world services (Laso products) an owner can let the agent pay for, and what each one
+// may do at Laso. The guardrails store each allowed service as (kind, wallet, max per purchase,
+// max without approval) (`RealWorldService`); every service has its own wallet on Base, so the
+// destination of a bridge out tells the derive which service it pays for.
+//
+// The same list is in the skill (skill/typhoon-agentic-wallet/scripts/services.js): the kinds,
+// and the Laso routes a service's wallet may use. Laso's prices: https://laso.finance/get-pricing.
+
+/** A service's number in the guardrails (`RealWorldService.kind`). Never reuse one. */
+export const SERVICE_KIND = {
+  USA_CARD: 1,
+  INTL_CARD: 2,
+  GIFT_CARDS: 3,
+  SUBSCRIPTIONS: 4,
+  VENMO_PAYPAL: 5,
+  BANK: 6,
+  DEBIT_PAYOUTS: 7,
+} as const;
+
+export type ServiceKind = (typeof SERVICE_KIND)[keyof typeof SERVICE_KIND];
+
+export interface ServiceInfo {
+  kind: ServiceKind;
+  /** The skill's name for it (`typhoon-agent services`). */
+  id: string;
+  /** What the owner reads. */
+  name: string;
+  description: string;
+  /** Laso's paid routes this service's wallet may pay (x402). */
+  paidRoutes: readonly string[];
+  /** Laso's smallest and largest amount for one purchase, in dollars. */
+  minUsd: number;
+  maxUsd: number;
+  /** Laso's fee on top of the amount, in basis points, and its least fee in dollars. */
+  feeBps: number;
+  minFeeUsd: number;
+  /** Laso checks the account holder's identity first (once per service wallet). */
+  needsIdCheck: boolean;
+  /** A suggested max per purchase, in dollars. */
+  suggestedMaxUsd: number;
+}
+
+export const SERVICES: readonly ServiceInfo[] = [
+  {
+    kind: SERVICE_KIND.USA_CARD,
+    id: "usa-card",
+    name: "US prepaid card",
+    description: "A one-time Visa card for an online purchase at a US shop. Not for subscriptions.",
+    paidRoutes: ["/get-card"],
+    minUsd: 5,
+    maxUsd: 1000,
+    feeBps: 0,
+    minFeeUsd: 0,
+    needsIdCheck: false,
+    suggestedMaxUsd: 50,
+  },
+  {
+    kind: SERVICE_KIND.INTL_CARD,
+    id: "intl-card",
+    name: "International card",
+    description: "A one-time card for shops outside the US, from $100. Laso’s team issues it within a day.",
+    paidRoutes: ["/order-intl-card"],
+    minUsd: 100,
+    maxUsd: 1000,
+    feeBps: 380,
+    minFeeUsd: 0,
+    needsIdCheck: false,
+    suggestedMaxUsd: 150,
+  },
+  {
+    kind: SERVICE_KIND.GIFT_CARDS,
+    id: "gift-cards",
+    name: "Gift cards",
+    description: "Gift cards for brands like Amazon, Uber, Steam or Netflix, in many countries.",
+    paidRoutes: ["/order-gift-card"],
+    minUsd: 5,
+    maxUsd: 9000,
+    feeBps: 480,
+    minFeeUsd: 0,
+    needsIdCheck: false,
+    suggestedMaxUsd: 50,
+  },
+  {
+    kind: SERVICE_KIND.SUBSCRIPTIONS,
+    id: "subscriptions",
+    name: "Subscriptions",
+    description: "A reloadable card for monthly bills: ads, AI tools, software. It keeps a balance and is charged again each month.",
+    paidRoutes: ["/fund-card-balance"],
+    minUsd: 5,
+    maxUsd: 10000,
+    feeBps: 0,
+    minFeeUsd: 0,
+    needsIdCheck: true,
+    suggestedMaxUsd: 100,
+  },
+  {
+    kind: SERVICE_KIND.VENMO_PAYPAL,
+    id: "venmo-paypal",
+    name: "Venmo and PayPal",
+    description: "Send money to a person’s Venmo or PayPal account.",
+    paidRoutes: ["/send-payment"],
+    minUsd: 5,
+    maxUsd: 1000,
+    feeBps: 490,
+    minFeeUsd: 1.5,
+    needsIdCheck: true,
+    suggestedMaxUsd: 50,
+  },
+  {
+    kind: SERVICE_KIND.BANK,
+    id: "bank",
+    name: "Bank payments",
+    description: "Pay bills and invoices by bank transfer to US bank accounts.",
+    paidRoutes: ["/send-bank-payment"],
+    minUsd: 10,
+    maxUsd: 50000,
+    feeBps: 25,
+    minFeeUsd: 1.5,
+    needsIdCheck: true,
+    suggestedMaxUsd: 200,
+  },
+  {
+    kind: SERVICE_KIND.DEBIT_PAYOUTS,
+    id: "debit-payouts",
+    name: "Payouts to a debit card",
+    description: "Send money to someone’s debit card in dollars, euros or pounds. They get a link to claim it.",
+    paidRoutes: ["/get-push-to-card"],
+    minUsd: 10,
+    maxUsd: 9541.98,
+    feeBps: 480,
+    minFeeUsd: 1.5,
+    needsIdCheck: false,
+    suggestedMaxUsd: 50,
+  },
+];
+
+export function serviceByKind(kind: number): ServiceInfo | undefined {
+  return SERVICES.find((s) => s.kind === kind);
+}
+
+export function serviceById(id: string): ServiceInfo | undefined {
+  return SERVICES.find((s) => s.id === id);
+}
+
+/** How the agent buys through a service: the owner approves each purchase, some or none. */
+export type ServiceMode = "ask" | "auto-up-to" | "auto";
+
+/** The mode a service's limits mean (`autoMaxUsdc` against `maxUsdcPerPurchase`). */
+export function serviceMode(s: { maxUsdcPerPurchase: bigint; autoMaxUsdc: bigint }): ServiceMode {
+  if (s.autoMaxUsdc === 0n) return "ask";
+  if (s.autoMaxUsdc >= s.maxUsdcPerPurchase) return "auto";
+  return "auto-up-to";
+}

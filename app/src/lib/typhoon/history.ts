@@ -62,13 +62,16 @@ interface ReceiptLike {
 /**
  * What a transaction's receipt says the agent did. `feeRecipients`: where Typhoon's agent fee is
  * withdrawn to (the registry): that `Withdrawal` is the fee every agent transaction pays, never the
- * agent's own withdrawal.
+ * agent's own withdrawal. `bridge`: a `Withdrawal` to the registry in any other token than the fee's
+ * is a bridge out's reservation (the registry holds the amount for its release), so the
+ * transaction is the bridge's (`Withdrawal` keys: selector, to_addr, token).
  */
 export function classify(
   receipt: ReceiptLike,
   pool: bigint,
   adapters: ReadonlySet<bigint>,
-  feeRecipients: ReadonlySet<bigint> = new Set()
+  feeRecipients: ReadonlySet<bigint> = new Set(),
+  bridge?: { feeToken: bigint; adapter: bigint }
 ): Pick<AgentTx, "kind" | "to" | "adapter" | "back"> {
   let to: bigint | undefined
   let adapter: bigint | undefined
@@ -78,7 +81,10 @@ export function classify(
     const sel = BigInt(e.keys[0])
     if (sel === WITHDRAWAL) {
       const recipient = BigInt(e.keys[1])
-      if (feeRecipients.has(recipient)) continue
+      if (feeRecipients.has(recipient)) {
+        if (bridge && e.keys.length > 2 && BigInt(e.keys[2]) !== bridge.feeToken) adapter ??= bridge.adapter
+        continue
+      }
       if (adapters.has(recipient)) adapter ??= recipient
       else to ??= recipient
     } else if (sel === OPEN_NOTE_CREATED) {
@@ -102,6 +108,8 @@ export async function readAgentTxs(p: {
   pool: bigint
   identityKey: bigint
   adapters: ReadonlySet<bigint>
+  /** Where bridge outs' reservations are recognized (mainnet): the fee token and the bridge's adapter. */
+  bridge?: { feeToken: bigint; adapter: bigint }
   from: bigint
   to: bigint
 }): Promise<AgentTx[]> {
@@ -139,7 +147,7 @@ export async function readAgentTxs(p: {
         ])
         return {
           ...base,
-          ...classify(receipt as unknown as ReceiptLike, p.pool, p.adapters, new Set([p.registry])),
+          ...classify(receipt as unknown as ReceiptLike, p.pool, p.adapters, new Set([p.registry]), p.bridge),
           hash: hit.transaction_hash,
           block: hit.block_number ?? proven,
           time: block && "timestamp" in block ? Number(block.timestamp) : undefined,

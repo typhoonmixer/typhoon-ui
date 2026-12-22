@@ -10,10 +10,11 @@
 // owner's wallet, or a paymaster — can submit it, and none of them is recorded.
 
 import { type BigNumberish, type Call, ec, hash, num } from "starknet";
+import { approvalCall, approvalMessage, approvalSlot } from "./approvals.ts";
 import { ownerActionHash } from "./auth.ts";
 import { type EncryptedGuardrails, serializeEncryptedGuardrails } from "./chain.ts";
 import { OWNER_ACTIONS } from "./constants.ts";
-import { type Contact, checkContacts, encryptContactsWords } from "./contacts.ts";
+import { type Contact, type ShoppingProfile, checkContacts, encryptContactsWords } from "./contacts.ts";
 import {
   derivePublicKey,
   encryptGuardrailsWords,
@@ -43,6 +44,11 @@ export interface EncryptGuardrailsParams {
    * Each must name an address in `guardrails.recipients`. Saved with the guardrails.
    */
   contacts?: Contact[];
+  /**
+   * The owner's shopping profile for real-world purchases (delivery address, receipt email):
+   * saved with the names, so the agent reads it but cannot change it.
+   */
+  profile?: ShoppingProfile;
   /** Fresh per write; generated when omitted. Never reuse. */
   ephemeralSecret?: bigint;
   salt?: bigint;
@@ -62,7 +68,7 @@ export function encryptGuardrails(p: EncryptGuardrailsParams): EncryptedGuardrai
     salt,
     commitment: guardrailsCommitment(shared, salt, big(p.owner), plaintext),
     ciphertext: encryptGuardrailsWords(plaintext, shared, salt),
-    contacts: encryptContactsWords(contacts, shared, salt),
+    contacts: encryptContactsWords(contacts, shared, salt, p.profile),
   };
 }
 
@@ -230,6 +236,32 @@ export const ownerCalls = {
       entrypoint: "set_guardrails",
       calldata: [...params.map(hex), ...span(signature)],
     };
+  },
+  /**
+   * Approves one real-world purchase through the service wallet `wallet`: the owner key's
+   * signature of it, stored as approval `n` (`readApprovals`' `free`), where the guardrails derive
+   * finds it. Anyone may submit it; only the owner key's signature makes it count.
+   */
+  approvePurchase(
+    c: OwnerKeyContext & {
+      registry: BigNumberish;
+      viewingKey: bigint;
+      wallet: bigint;
+      n: bigint;
+      maxUsdc: bigint;
+      expiresAt: bigint;
+      intentHash: bigint;
+    },
+  ): Call {
+    const message = approvalMessage({ ...c });
+    const sig = ec.starkCurve.sign(hex(message), hex(big(c.ownerPrivateKey)));
+    return approvalCall(c.registry, approvalSlot(c.viewingKey, c.wallet, c.n), {
+      maxUsdc: c.maxUsdc,
+      expiresAt: c.expiresAt,
+      intentHash: c.intentHash,
+      signatureR: sig.r,
+      signatureS: sig.s,
+    });
   },
   /** Renames the agent: the new name, encrypted under the owner key. */
   setName(c: VaultActionContext & { name: string }): Call {

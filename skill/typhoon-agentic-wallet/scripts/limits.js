@@ -13,9 +13,11 @@
 //     slot_id      = h('TYPHOON_STATE_SLOT:V1', identity_key, n−1, 0)
 //     s_j          = e_j − h('TYPHOON_STATE_ENC:V1', identity_key, n−1, salt, j)
 import { num } from "starknet";
-import { MAX_TOKEN_RULES, U128_MAX } from "./constants.js";
+import { BASE_CCTP_DOMAIN, EVM_ADDRESS_BOUND, MAX_TOKEN_RULES, U128_MAX } from "./constants.js";
 import { decryptGuardrailsWords, decryptStateWords, guardrailsCommitment, sharedX } from "./crypto.js";
-import { TyphoonError, decodeGuardrails, decodeSpendState, hasUsdcLimits, } from "./guardrails.js";
+import { TyphoonError, decodeGuardrails, decodeSpendState, findService, hasUsdcLimits, } from "./guardrails.js";
+import { decodeAgentRecord } from "./trading.js";
+import { serviceByKind, serviceMode } from "./services.js";
 const big = (x) => BigInt(num.toHex(x));
 const hexOf = (x) => `0x${x.toString(16)}`;
 /**
@@ -43,6 +45,12 @@ export function decryptSpendState(identityKey, index, slot) {
     if (slot.salt === 0n)
         throw new TyphoonError("TY_STATE_MALFORMED", `slot ${index} was never written`);
     return decodeSpendState(decryptStateWords(slot.encState, identityKey, index, slot.salt));
+}
+/** The agent's spend state and, while trading rules are in force, its trading record (trading.js). */
+export function decryptAgentRecord(identityKey, index, slot) {
+    if (slot.salt === 0n)
+        throw new TyphoonError("TY_STATE_MALFORMED", `slot ${index} was never written`);
+    return decodeAgentRecord(decryptStateWords(slot.encState, identityKey, index, slot.salt));
 }
 /** First block of the window `block` falls in (`window_start`): windows are fixed epochs. */
 export function windowStart(policy, block) {
@@ -80,9 +88,32 @@ export function recipientUsdcLimit(policy, paid) {
     }
     return tightest;
 }
-/** Everyone a payment reaches, as the derive counts them: its recipients and a bridge out's. */
-export function paidBy(payment) {
-    return [...payment.recipients, ...(payment.bridgeOut ? [payment.bridgeOut.mintRecipient] : [])];
+/**
+ * Everyone a payment reaches, as the derive counts them: its recipients and a bridge out's (not a
+ * real-world service's wallet: the service's own limits hold for it).
+ */
+export function paidBy(payment, policy) {
+    const bridged = payment.bridgeOut && !(policy && findService(policy, payment.bridgeOut.mintRecipient)) ? [payment.bridgeOut.mintRecipient] : [];
+    return [...payment.recipients, ...bridged];
+}
+/**
+ * The registry's `bridge_service`: where a bridge out may go. A wallet of one of the owner's
+ * real-world services (returned): on Base only. Anything else: withdrawals allowed and a listed
+ * recipient. Either way an EVM address.
+ */
+export function bridgeService(policy, mintRecipient, destinationDomain) {
+    if (mintRecipient >= EVM_ADDRESS_BOUND)
+        throw new TyphoonError("TY_EVM_RECIPIENT_TOO_WIDE", hexOf(mintRecipient));
+    const service = findService(policy, mintRecipient);
+    if (service) {
+        if (Number(destinationDomain) !== BASE_CCTP_DOMAIN)
+            throw new TyphoonError("TY_SERVICE_WRONG_CHAIN");
+        return service;
+    }
+    if (!policy.allowWithdraw)
+        throw new TyphoonError("TY_WITHDRAW_NOT_ALLOWED");
+    checkBridgeRecipient(policy, mintRecipient);
+    return undefined;
 }
 /** The registry's `assert_bridge_recipient`: an EVM recipient must be listed like any address. */
 export function checkBridgeRecipient(policy, mintRecipient) {
@@ -101,11 +132,8 @@ export function checkProtocolUse(policy, block, protocol, release) {
     }
     if (!policy.protocols.includes(protocol))
         throw new TyphoonError("TY_PROTOCOL_NOT_ALLOWED", hexOf(protocol));
-    if (release) {
-        if (!policy.allowWithdraw)
-            throw new TyphoonError("TY_WITHDRAW_NOT_ALLOWED");
-        checkBridgeRecipient(policy, release.mintRecipient);
-    }
+    if (release)
+        bridgeService(policy, release.mintRecipient, release.destinationDomain);
 }
 export function checkPayment(policy, prev, block, payment) {
     if (policy.expiryBlock !== 0n && block > policy.expiryBlock) {
@@ -138,24 +166,43 @@ export function checkPayment(policy, prev, block, payment) {
             throw new TyphoonError("TY_PROTOCOL_NOT_ALLOWED", hexOf(call.adapter));
         if (call.amountIn === 0n || call.minOut === 0n)
             throw new TyphoonError("TY_INTERACTION_MALFORMED");
-        if (!policy.tokenRules.some((r) => r.token === call.tokenOut) && !hasUsdcLimits(policy)) {
+        if (payment.trade) {
+            // Under trading rules every protocol use is a buy or a sale against USDC; the trading
+            // rules govern it (trading.js, `checkTrade`), not the token rules.
+            const usdc = payment.trade.usdc;
+            const buy = call.tokenIn === usdc && call.tokenOut !== usdc;
+            const sell = call.tokenOut === usdc && call.tokenIn !== usdc;
+            if (!buy && !sell)
+                throw new TyphoonError("TY_NOT_A_TRADE", `${hexOf(call.tokenIn)} for ${hexOf(call.tokenOut)}`);
+            // A trade moves its input and Typhoon's fee, nothing else: no payment or withdrawal beside it.
+            if (payment.recipients.length > 0 || payment.withdraws)
+                throw new TyphoonError("TY_NOT_A_TRADE", "a trade sends nothing else out of the vault: make the payment on its own");
+        }
+        else if (!policy.tokenRules.some((r) => r.token === call.tokenOut) && !hasUsdcLimits(policy)) {
             throw new TyphoonError("TY_TOKEN_NOT_ALLOWED", `${hexOf(call.tokenOut)} (what the swap would return)`);
         }
         if ((outflows.find((o) => o.token === call.tokenIn)?.amount ?? 0n) < call.amountIn) {
             throw new TyphoonError("TY_PAYMENT_MISMATCH", "the interaction's input is not counted");
         }
+        if (payment.trade) {
+            // A trade's input is not spent (`without_trade_input`): what comes back stays in the vault.
+            const i = outflows.findIndex((o) => o.token === call.tokenIn);
+            outflows[i] = { token: call.tokenIn, amount: outflows[i].amount - call.amountIn };
+            if (outflows[i].amount === 0n)
+                outflows.splice(i, 1);
+        }
     }
-    // A bridge out: a listed bridge, withdrawals allowed, a fee below the amount, a listed recipient
-    // (when the list is on), its amount counted in the outflows.
+    // A bridge out: a listed bridge, a fee below the amount, then a real-world service's wallet (on
+    // Base) or a withdrawal (withdrawals allowed, a listed recipient when the list is on), its
+    // amount counted in the outflows.
     const bridge = payment.bridgeOut;
+    let service;
     if (bridge) {
         if (!policy.protocols.includes(bridge.adapter))
             throw new TyphoonError("TY_PROTOCOL_NOT_ALLOWED", hexOf(bridge.adapter));
-        if (!policy.allowWithdraw)
-            throw new TyphoonError("TY_WITHDRAW_NOT_ALLOWED");
         if (bridge.amount === 0n || bridge.maxFee >= bridge.amount)
             throw new TyphoonError("TY_INTERACTION_MALFORMED", "the fee must be below the amount");
-        checkBridgeRecipient(policy, bridge.mintRecipient);
+        service = bridgeService(policy, bridge.mintRecipient, bridge.destinationDomain);
         if ((outflows.find((o) => o.token === bridge.token)?.amount ?? 0n) < bridge.amount) {
             throw new TyphoonError("TY_PAYMENT_MISMATCH", "the bridged amount is not counted");
         }
@@ -171,9 +218,8 @@ export function checkPayment(policy, prev, block, payment) {
             throw new TyphoonError("TY_PAYMENT_MISMATCH", "the funding is not counted");
         }
     }
-    // A listed address's own limit: the whole payment, all tokens, in USDC value.
-    const limit = recipientUsdcLimit(policy, paidBy(payment));
-    if (limit !== undefined && payment.usdcValues) {
+    // The whole payment, all tokens, in USDC value (priced as the limits for all tokens are).
+    const valueOf = () => {
         let value = 0n;
         for (const outflow of outflows) {
             const priced = payment.usdcValues.find((v) => v.token === outflow.token);
@@ -181,8 +227,26 @@ export function checkPayment(policy, prev, block, payment) {
                 throw new TyphoonError("TY_TOKEN_NOT_PRICED", hexOf(outflow.token));
             value += priced.amount;
         }
+        return value;
+    };
+    // A listed address's own limit.
+    const limit = recipientUsdcLimit(policy, paidBy(payment, policy));
+    if (limit !== undefined && payment.usdcValues) {
+        const value = valueOf();
         if (value > limit) {
             throw new TyphoonError("TY_RECIPIENT_MAX_PER_TX", `at most ${limit} USDC units per payment to this address, this one is worth ${value}`);
+        }
+    }
+    // A real-world purchase: within the service's max per purchase; above what the agent may spend
+    // there on its own, only with an approval of the owner's that covers it (`payment.approval`,
+    // which `TyphoonAgent.checkGuardrails` looks up as the derive does).
+    if (service && payment.usdcValues) {
+        const value = valueOf();
+        if (value > service.maxUsdcPerPurchase) {
+            throw new TyphoonError("TY_SERVICE_MAX_PER_PURCHASE", `at most ${service.maxUsdcPerPurchase} USDC units per purchase, this one is worth ${value}`);
+        }
+        if (value > service.autoMaxUsdc && !(payment.approval && value <= payment.approval.maxUsdc)) {
+            throw new TyphoonError("TY_APPROVAL_REQUIRED", `worth ${value} USDC units, above the ${service.autoMaxUsdc} the agent may spend on its own`);
         }
     }
     // `apply_spend`.
@@ -330,6 +394,7 @@ export function computeLimits(policy, state, at) {
         tokens,
         ...(usdc ? { usdc } : {}),
         protocols: [...policy.protocols],
+        services: (policy.realWorld ?? []).map((s) => ({ ...s, mode: serviceMode(s) })),
     };
 }
 /** A block number as a JSON number (a decimal string past 2^53). */
@@ -338,8 +403,68 @@ const blockOf = (x) => (x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x.toS
  * The limits as `typhoon-agent limits` prints them for the agent: amounts in base units as decimal
  * strings, addresses as hex, blocks as numbers, `null` for "never" or "unlimited".
  */
+/** Seconds as a plain duration. */
+const secs = (n) => (n === 0n ? null : n.toString());
+/**
+ * The trading rules in force and where the agent stands (trading.js, `tradingView`): USD amounts
+ * with 6 decimals, times in seconds (Unix), shares in basis points.
+ */
+export function tradingReport({ view, now }) {
+    const r = view.rules;
+    const usd = (n) => n.toString();
+    return {
+        // What the agent may buy: only the listed tokens, or any but them.
+        tokens: { [r.blockList ? "blocked" : "allowed"]: r.tokens.map(hexOf) },
+        buysNeedApproval: r.auto ? `above ${usd(r.autoMaxUsd)}` : "always",
+        noWithdrawals: r.noWithdrawals,
+        bank: usd(r.bankUsd),
+        positionSize: { usd: r.sizeUsd === 0n ? null : usd(r.sizeUsd), bankBps: r.sizeBps || null, riskBps: r.riskBps || null, winsGrow: r.winsGrow },
+        maxExposureBps: r.exposureBps || null,
+        maxPositions: r.maxPositions,
+        noAdds: r.noAdds,
+        slippageBps: r.slippageBps,
+        dailyLoss: { usd: r.dayLossUsd === 0n ? null : usd(r.dayLossUsd), bps: r.dayLossBps || null, dayStartsAtSecond: r.dayStartSecs },
+        lossStreak: r.streakLosses ? { losses: r.streakLosses, pauseSecs: secs(r.streakPauseSecs) } : null,
+        reentry: { cooldownSecs: secs(r.reentrySecs), untilNextDay: r.reentrySameDay },
+        drawdownStopBps: r.drawdownBps || null,
+        lateFilterBps: r.lateBps || null,
+        minLiquidityUsd: r.minLiquidityUsd === 0n ? null : usd(r.minLiquidityUsd),
+        stops: {
+            stopBps: r.stopBps || null, dailyRangeTenths: r.stopRangeTenths || null, breakevenBps: r.breakevenBps || null,
+            trail: r.trailBps ? { startBps: r.trailStartBps, bps: r.trailBps } : null,
+            timeStop: r.timeStopSecs ? { secs: secs(r.timeStopSecs), gainBps: r.timeStopGainBps } : null,
+            flat: r.flatSecs ? { secs: secs(r.flatSecs), bandBps: r.flatBandBps } : null,
+            maxHoldSecs: secs(r.maxHoldSecs), drainBps: r.drainBps || null,
+        },
+        now: now.toString(),
+        equity: usd(view.equity),
+        high: usd(view.hwm),
+        realized: usd(view.realized),
+        today: usd(view.dayResult),
+        ...(view.dayCap !== undefined ? { dailyCap: usd(view.dayCap), dailyCapLeft: usd(view.dayCapLeft ?? 0n) } : {}),
+        ...(view.drawdownFloor !== undefined ? { drawdownFloor: usd(view.drawdownFloor) } : {}),
+        drawdownStopped: view.ddStopped,
+        restartPending: view.restartPending,
+        lossStreak: view.streak,
+        ...(view.pausedUntil !== undefined ? { pausedUntil: view.pausedUntil.toString() } : {}),
+        cooldowns: view.cooldowns.map((c) => ({ token: hexOf(c.token), until: c.until.toString() })),
+        positions: view.positions.map((q) => ({
+            token: hexOf(q.token),
+            amount: q.qty.toString(),
+            cost: usd(q.cost),
+            openedAt: q.openedAt.toString(),
+            ...(q.valueUsd !== undefined ? { value: usd(q.valueUsd), result: usd(q.openPnl) } : {}),
+            ...(q.stopHit ? { stopHit: q.stopHit } : {}),
+        })),
+        // While a stop is hit, the agent may only sell that position.
+        mustSellFirst: view.locked,
+        buysStopped: view.buysStopped,
+        ...(view.buysNeedApproval ? { buysNeedApprovalNow: view.buysNeedApproval } : {}),
+    };
+}
 export function limitsReport(l) {
     return {
+        ...(l.trading ? { trading: tradingReport(l.trading) } : {}),
         block: blockOf(l.block),
         canPay: l.canPay,
         ...(l.blockedBy ? { blockedBy: l.blockedBy, reason: new TyphoonError(l.blockedBy).message } : {}),
@@ -380,5 +505,16 @@ export function limitsReport(l) {
         withdrawAllowed: l.allowWithdraw,
         // A swap or stake spends from the token limits above, like a payment.
         protocols: l.protocols.map(hexOf),
+        // The real-world services (Laso) the owner turned on, each paid from its own wallet on Base:
+        // the most one purchase may cost (USDC units, Circle's fee included) and what the agent may
+        // buy without asking (ask: every purchase needs the owner's approval; auto-up-to: above
+        // maxWithoutApproval; auto: never).
+        realWorldServices: (l.services ?? []).map((s) => ({
+            service: serviceByKind(s.kind)?.id ?? `kind-${s.kind}`,
+            wallet: `0x${s.wallet.toString(16).padStart(40, "0")}`,
+            maxPerPurchase: s.maxUsdcPerPurchase.toString(),
+            mode: s.mode,
+            maxWithoutApproval: s.autoMaxUsdc.toString(),
+        })),
     };
 }

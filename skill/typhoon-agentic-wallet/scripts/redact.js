@@ -75,3 +75,42 @@ export function redact(text, forms) {
         out = out.replace(new RegExp(escape(form), "gi"), "[redacted]");
     return out;
 }
+// ------------------------------------------------------------------------------------------------
+// Card data (Laso). A card's number, CVV and a gift card's codes reach the agent only through the
+// commands made to show them (`card show`, `giftcard show`), for one checkout. Everywhere else they
+// are removed: from the fields Laso names them in, and, in what a Laso command prints, from any
+// number that passes the Luhn check a card number does. Laso's bearer tokens (JWTs) are removed
+// from everything, always.
+/** Fields that hold card data in Laso's answers. */
+export const CARD_FIELDS = new Set(["card_number", "cvv", "pin_code", "redemption_code", "redemption_url", "cardNumber", "pinCode", "redemptionCode", "redemptionUrl"]);
+/** `value` with every card-data field replaced (objects and arrays, at any depth). */
+export function withoutCardData(value) {
+    if (Array.isArray(value))
+        return value.map(withoutCardData);
+    if (value && typeof value === "object" && typeof value !== "bigint") {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, CARD_FIELDS.has(k) && v !== null && v !== undefined ? "[hidden: card data]" : withoutCardData(v)]));
+    }
+    return value;
+}
+/** The Luhn check card numbers pass. */
+export function luhn(digits) {
+    let sum = 0;
+    for (let i = 0; i < digits.length; i++) {
+        let d = Number(digits[digits.length - 1 - i]);
+        if (i % 2 === 1) {
+            d *= 2;
+            if (d > 9)
+                d -= 9;
+        }
+        sum += d;
+    }
+    return digits.length >= 13 && sum % 10 === 0;
+}
+/** Card numbers (13 to 19 digits, maybe grouped by spaces or dashes, Luhn-valid) in text, removed. */
+export function redactCardNumbers(text) {
+    return text.replace(/(?<![0-9])[2-6](?:[ -]?[0-9]){12,18}(?![0-9])/g, (m) => (luhn(m.replace(/[ -]/g, "")) ? "[card number]" : m));
+}
+/** Bearer tokens (JWTs: three base64url parts, the first `eyJ`) in text, removed. */
+export function redactTokens(text) {
+    return text.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[redacted token]");
+}

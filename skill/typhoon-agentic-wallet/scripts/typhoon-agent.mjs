@@ -19,9 +19,9 @@
 // Typhoon's agent code is in the .js files next to this one; cli.js is the command.
 
 const INSTALL = "npm ci --ignore-scripts --omit=dev";
-// Where `install` fetches a prover the skill was published without (too big for some skill
-// registries). Integrity comes from the SHA-256 pin in prover-pins.js, not from this host.
-const PROVER_DOWNLOAD = process.env.TYPHOON_PROVER_DOWNLOAD || "https://github.com/esdras-sena/typhoon-agentic-wallet/releases/download";
+// `install` downloads the prover for this machine's OS from the typhoon-releases GitHub release
+// (prover-pins.js). TYPHOON_PROVER_DOWNLOAD overrides the host; integrity comes from the SHA-256 pin
+// in prover-pins.js, not from the host.
 const ASK_FOR_FILE =
   "To finish setting me up I need my Typhoon setup file. Please open the Typhoon app, go to Agents, choose me, and click \"Download setup file\". Tell me when it's downloaded. If I run on another computer, send me the file instead of pasting what's inside it.";
 
@@ -89,28 +89,31 @@ const REQUIRED = [
 ];
 const problemsOf = (settings) => REQUIRED.filter((k) => !settings[k] || settings[k].startsWith("<"));
 
-function proverPlatform() {
-  return `${process.platform}-${process.arch}`;
-}
-
 async function install() {
   const steps = [];
   try {
     // stdout stays one JSON object: npm's own output goes to stderr.
-    execFileSync("npm", INSTALL.split(" ").slice(1), { cwd: skillDir, stdio: ["ignore", 2, 2] });
+    // On Windows npm is npm.cmd, which Node runs only through a shell (the arguments are constants).
+    execFileSync("npm", INSTALL.split(" ").slice(1), { cwd: skillDir, stdio: ["ignore", 2, 2], shell: process.platform === "win32" });
     steps.push("packages installed");
   } catch (error) {
     answer({ ok: false, code: "INSTALL_FAILED", reason: `${INSTALL} failed in ${skillDir}: ${String(error?.message ?? error).split("\n")[0]}`, final: false }, 1);
   }
-  const { PROVER_SHA256 } = await import("./prover-pins.js");
+  // The prover for this OS only (Linux, macOS on Apple Silicon or Intel, Windows), from the release
+  // prover-pins.js names; kept only if its SHA-256 is the pinned one.
+  const { PROVER_DOWNLOAD, PROVER_FILES, PROVER_RELEASE, PROVER_SHA256, proverPlatform } = await import("./prover-pins.js");
   const platform = proverPlatform();
   const pin = PROVER_SHA256[platform];
-  const binary = join(skillDir, "scripts", `typhoon-prover-${platform}`);
+  const file = PROVER_FILES[platform];
   let localProver = false;
-  if (pin) {
+  if (!pin || !file) {
+    steps.push(`no local prover is built for ${platform} (there are for: ${Object.keys(PROVER_FILES).join(", ")})`);
+  } else {
+    const binary = join(skillDir, "scripts", file);
     const sha = (path) => createHash("sha256").update(fs.readFileSync(path)).digest("hex");
     if (!fs.existsSync(binary) || sha(binary) !== pin) {
-      const url = `${PROVER_DOWNLOAD.replace(/\/$/, "")}/prover-${pin.slice(0, 12)}/typhoon-prover-${platform}`;
+      const host = (process.env.TYPHOON_PROVER_DOWNLOAD || PROVER_DOWNLOAD).replace(/\/$/, "");
+      const url = `${host}/${PROVER_RELEASE}/${file}`;
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -118,7 +121,7 @@ async function install() {
         const got = createHash("sha256").update(bytes).digest("hex");
         if (got !== pin) throw new Error(`its SHA-256 is ${got}, not the pinned ${pin}: not saved`);
         fs.writeFileSync(binary, bytes, { mode: 0o755 });
-        steps.push("local prover downloaded and checked");
+        steps.push(`local prover for ${platform} downloaded (${file}) and checked`);
       } catch (error) {
         steps.push(`local prover not available (${String(error?.message ?? error)} from ${url})`);
       }
@@ -216,6 +219,8 @@ function connect() {
     agentName: agentName ?? null,
     vault: settings.TYPHOON_VAULT,
     chain: settings.TYPHOON_CHAIN_ID,
+    // Wallets on Base for real-world purchases (Laso), one per service: in setup files from the app since 2026-12.
+    realWorldWallets: Boolean(settings.TYPHOON_LASO_SEED && !settings.TYPHOON_LASO_SEED.startsWith("<")),
     storedAt: setupFile,
     downloadedCopyDeleted: removed,
     next: "run: node scripts/typhoon-agent.mjs register, then status",
@@ -247,6 +252,8 @@ if (!process.env.TYPHOON_VAULT) {
     }, 1);
   }
 }
+// Where cli.js keeps the agent's real-world orders, ledger and Laso sign-in (mode 600 files).
+process.env.TYPHOON_CONFIG_DIR = configDir;
 try {
   await import("./cli.js");
 } catch (error) {

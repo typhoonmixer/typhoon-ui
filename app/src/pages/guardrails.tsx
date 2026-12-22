@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
   BlocksIcon,
+  CandlestickChartIcon,
   CircleDollarSignIcon,
+  CreditCardIcon,
+  ShoppingBagIcon,
   ClipboardPasteIcon,
   EyeOffIcon,
   LockKeyholeIcon,
@@ -16,6 +19,8 @@ import {
   MAX_RECIPIENTS,
   MAX_TOKEN_RULES,
   VESU_MARKETS,
+  serviceByKind,
+  type ServiceMode,
 } from "../lib/typhoon/core/index.ts"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -59,7 +64,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { ADDRESS_TO_LOOK_UP, AddToken } from "@/components/typhoon/add-token"
 import { RequireVault } from "@/components/typhoon/gate"
+import { TradingRulesTab } from "@/components/typhoon/trading-rules"
 import { CipherTexture } from "@/components/typhoon/cipher-texture"
 import { Ledger, PageHeader, Panel, Section } from "@/components/typhoon/layout"
 import { StatusAlert } from "@/components/typhoon/status-alert"
@@ -74,9 +81,17 @@ import {
   type Draft,
   type RuleDraft,
   nameTooLong,
+  REAL_WORLD_SERVICES,
+  autoModeMissing,
+  serviceDraft,
+  turnOffService,
+  turnOnService,
+  type ServiceDraft,
+  usdcRule,
 } from "@/lib/typhoon/guardrails"
 import { describeDraft } from "@/lib/typhoon/describe"
 import {
+  bridgeOutAdapter,
   knownTokens,
   networkProtocols,
   protocolName,
@@ -88,199 +103,6 @@ import {
   parseGuardrailsTab,
 } from "@/lib/router"
 import { cn } from "@/lib/utils"
-
-const ADDRESS_TO_LOOK_UP = /^0x[0-9a-fA-F]{40,64}$/
-
-function tokenQueryMatches(
-  k: { symbol: string; name?: string; address: bigint },
-  q: string
-): boolean {
-  const s = q.trim().toLowerCase()
-  if (!s) return true
-  if (k.symbol.toLowerCase().includes(s)) return true
-  if (k.name?.toLowerCase().includes(s)) return true
-  return `0x${k.address.toString(16)}`.includes(s.replace(/^0x/, ""))
-}
-
-/** Search the named list, or paste any token's address, and add only that token. */
-function AddToken({
-  who,
-  used,
-  disabled,
-  onAdd,
-}: {
-  who: string
-  used: (address: bigint) => boolean
-  disabled: boolean
-  onAdd: (token: string) => void
-}) {
-  const t = useTyphoon()
-  const known = knownTokens(t.settings.chainId, t.settings.registry)
-  const [q, setQ] = useState("")
-  const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
-  const address = q.trim()
-  const isAddr = ADDRESS_TO_LOOK_UP.test(address)
-  const { lookupToken } = t
-  useEffect(() => {
-    if (!isAddr) return
-    const timer = setTimeout(() => lookupToken(address), 350)
-    return () => clearTimeout(timer)
-  }, [isAddr, address, lookupToken])
-  const l = isAddr ? t.tokenLookup(address) : undefined
-  let already = false
-  if (isAddr) {
-    try {
-      already = used(BigInt(address))
-    } catch {
-      already = false
-    }
-  }
-  const listed = known.filter(
-    (k) => !used(k.address) && tokenQueryMatches(k, q)
-  )
-  const add = (token: string) => {
-    onAdd(token)
-    setQ("")
-    setOpen(false)
-    setActive(-1)
-  }
-  // What the list offers, in order: matching named tokens, then the pasted address.
-  const options: { key: string; label: ReactNode; pick: () => void; disabled?: boolean }[] = [
-    ...listed.map((k) => ({
-      key: k.symbol,
-      label: (
-        <>
-          <span className="font-medium">{k.symbol}</span>
-          {k.name && <span className="text-muted-foreground">{k.name}</span>}
-        </>
-      ),
-      pick: () => add(hex(k.address)),
-    })),
-    ...(isAddr && !already
-      ? [
-          {
-            key: "address",
-            label: <>Add {l?.state === "ok" ? (l.symbol ?? "this token") : "this token"}</>,
-            pick: () => add(address),
-            disabled: l?.state === "error",
-          },
-        ]
-      : []),
-  ]
-  const shown = open && !disabled
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault()
-      setOpen(true)
-      if (!options.length) return
-      const step = e.key === "ArrowDown" ? 1 : -1
-      setActive((i) => (i < 0 ? (step > 0 ? 0 : options.length - 1) : (i + step + options.length) % options.length))
-    } else if (e.key === "Enter" && shown) {
-      // The highlighted option, or the pasted address when it is the only thing to add.
-      const o = options[active] ?? (isAddr && options.length === 1 ? options[0] : undefined)
-      if (o && !o.disabled) {
-        e.preventDefault()
-        o.pick()
-      }
-    } else if (e.key === "Escape" && shown) {
-      e.preventDefault()
-      setOpen(false)
-      setActive(-1)
-    }
-  }
-  useEffect(() => {
-    if (active >= 0) document.getElementById(`add-token-opt-${active}`)?.scrollIntoView({ block: "nearest" })
-  }, [active])
-  const hint = disabled
-    ? `${who} can have limits for up to ${MAX_TOKEN_RULES}\u00a0tokens.`
-    : already
-      ? "You already added this token."
-      : isAddr && (l?.state === "loading" || l === undefined)
-        ? "Reading the token…"
-        : isAddr && l?.state === "ok"
-          ? `Found ${l.symbol ?? "the token"}.`
-          : isAddr && l?.state === "error"
-            ? "We couldn’t read this token. Check the address is a token on this network."
-            : "Search the list, or paste any token’s address."
-  return (
-    <div className="relative flex flex-col gap-2 pt-4">
-      <Field>
-        <FieldLabel htmlFor="add-token">Add a token</FieldLabel>
-        <div className="relative">
-          <Input
-            id="add-token"
-            name="add-token"
-            role="combobox"
-            aria-expanded={shown}
-            aria-controls={shown && options.length ? "add-token-list" : undefined}
-            aria-autocomplete="list"
-            aria-activedescendant={shown && active >= 0 ? `add-token-opt-${active}` : undefined}
-            aria-describedby="add-token-hint"
-            value={q}
-            placeholder="Search a token, or paste its address…"
-            disabled={disabled}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => {
-              setQ(e.target.value)
-              setOpen(true)
-              setActive(-1)
-            }}
-            onFocus={() => setOpen(true)}
-            onBlur={() => {
-              setOpen(false)
-              setActive(-1)
-            }}
-            onKeyDown={onKeyDown}
-          />
-          {shown && (
-            // Clicks inside keep focus in the input, so the list stays open while you pick. Not a
-            // tab stop: Tab leaves the search for the next field (the arrows move in the list).
-            <div
-              tabIndex={-1}
-              className="absolute top-full z-20 mt-1 max-h-64 w-full overflow-auto overscroll-contain rounded-lg border bg-popover p-1 shadow-md"
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              {options.length > 0 && (
-                <ul id="add-token-list" role="listbox" aria-label="Tokens">
-                  {options.map((o, i) => (
-                    <li
-                      key={o.key}
-                      id={`add-token-opt-${i}`}
-                      role="option"
-                      aria-selected={i === active}
-                      aria-disabled={o.disabled || undefined}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm",
-                        i === active && "bg-accent",
-                        o.disabled && "cursor-not-allowed opacity-50"
-                      )}
-                      onMouseEnter={() => setActive(i)}
-                      onClick={() => !o.disabled && o.pick()}
-                    >
-                      {o.label}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {!isAddr && listed.length === 0 && (
-                <p className="px-2 py-1.5 text-sm text-muted-foreground">
-                  {q.trim()
-                    ? "No matching token in the list. Paste its address to add it."
-                    : "Type to search, or paste a token’s address."}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-        <FieldDescription id="add-token-hint" aria-live="polite">
-          {hint}
-        </FieldDescription>
-      </Field>
-    </div>
-  )
-}
 
 /** Limits for every token at once, in dollars: the default way to cap an agent. */
 function AllTokenLimits() {
@@ -923,7 +745,7 @@ function Protocols({ onOpenLimits }: { onOpenLimits: () => void }) {
               <Switch id={`protocol-${p.id}`} checked={false} disabled />
             </Field>
           ))}
-          {d.protocols.length > 0 && (
+          {d.protocols.some((p) => BigInt(p) !== bridgeOutAdapter(t.settings.chainId)) && (
             <Alert variant="warning">
               <TriangleAlertIcon />
               <AlertDescription>
@@ -1036,6 +858,328 @@ function Protocols({ onOpenLimits }: { onOpenLimits: () => void }) {
   )
 }
 
+const MODES: { value: ServiceMode; label: string; help: string }[] = [
+  { value: "ask", label: "Ask me every time", help: "It sends you a link for each purchase and buys only after you approve it." },
+  { value: "auto-up-to", label: "On its own up to…", help: "It buys on its own up to the amount you set, and asks you above it." },
+  { value: "auto", label: "On its own", help: "It buys anything within the max per purchase without asking you." },
+]
+
+const dollarText = (x: string) => x.trim().replace(/^\$/, "")
+const isDollars = (x: string) => /^\d*\.?\d{0,6}$/.test(dollarText(x)) && Number(dollarText(x)) > 0
+
+/** One service, turned on: its max per purchase, how it buys, and its wallet. */
+function ServiceSettings({ kind }: { kind: number }) {
+  const t = useTyphoon()
+  const d = t.session.draft
+  const sv = serviceDraft(d, kind)
+  const info = serviceByKind(kind)
+  if (!sv || !info) return null
+  const who = t.vaultLabel
+  const set = (patch: Partial<ServiceDraft>) =>
+    t.updateDraft((x) => {
+      const target = serviceDraft(x, kind)
+      if (target) Object.assign(target, patch)
+    })
+  const maxError = !dollarText(sv.maxPerPurchase)
+    ? "Enter the most one purchase can cost."
+    : !isDollars(sv.maxPerPurchase)
+      ? "Enter a dollar amount above $0, like 50."
+      : undefined
+  const max = Number(dollarText(sv.maxPerPurchase) || "0")
+  const belowLaso = !maxError && max < info.minUsd
+  const upError =
+    sv.mode !== "auto-up-to"
+      ? undefined
+      : !dollarText(sv.autoUpTo)
+        ? "Enter the most it can spend without asking you."
+        : !isDollars(sv.autoUpTo)
+          ? "Enter a dollar amount above $0, like 20."
+          : Number(dollarText(sv.autoUpTo)) > max
+            ? "It can’t be more than the max per purchase."
+            : undefined
+  const missing = sv.mode === "ask" ? [] : autoModeMissing(d, kind)
+  const wallet = t.serviceWallet(kind)
+  return (
+    <div className="ml-0 flex flex-col gap-4 rounded-lg border bg-muted/30 p-4 sm:ml-1">
+      <Field data-invalid={maxError ? true : undefined}>
+        <FieldLabel htmlFor={`service-${kind}-max`}>Max per purchase</FieldLabel>
+        <InputGroup className="sm:w-56">
+          <InputGroupAddon>
+            <InputGroupText>$</InputGroupText>
+          </InputGroupAddon>
+          <InputGroupInput
+            id={`service-${kind}-max`}
+            name={`service-${kind}-max`}
+            value={sv.maxPerPurchase}
+            inputMode="decimal"
+            autoComplete="off"
+            aria-invalid={maxError ? true : undefined}
+            onChange={(e) => set({ maxPerPurchase: e.target.value })}
+          />
+        </InputGroup>
+        <FieldDescription>
+          {maxError ??
+            (belowLaso
+              ? `Laso’s smallest ${info.name.toLowerCase()} is $${info.minUsd}, so ${who} can’t buy one under this max.`
+              : `Fees included. Laso sells from $${info.minUsd} to $${info.maxUsd.toLocaleString("en-US")}${info.feeBps ? `, plus a ${info.feeBps / 100}% fee` : ""}.`)}
+        </FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel id={`service-${kind}-mode-label`}>How {who} buys</FieldLabel>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          value={sv.mode}
+          aria-labelledby={`service-${kind}-mode-label`}
+          onValueChange={(v) => v && set({ mode: v as ServiceMode })}
+          className="flex flex-wrap justify-start"
+        >
+          {MODES.map((m) => (
+            <ToggleGroupItem key={m.value} value={m.value} className="px-3 text-[0.8125rem]">
+              {m.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <FieldDescription>{MODES.find((m) => m.value === sv.mode)!.help}</FieldDescription>
+      </Field>
+      {sv.mode === "auto-up-to" && (
+        <Field data-invalid={upError ? true : undefined}>
+          <FieldLabel htmlFor={`service-${kind}-auto`}>Without asking, up to</FieldLabel>
+          <InputGroup className="sm:w-56">
+            <InputGroupAddon>
+              <InputGroupText>$</InputGroupText>
+            </InputGroupAddon>
+            <InputGroupInput
+              id={`service-${kind}-auto`}
+              name={`service-${kind}-auto`}
+              value={sv.autoUpTo}
+              placeholder="20"
+              inputMode="decimal"
+              autoComplete="off"
+              aria-invalid={upError ? true : undefined}
+              onChange={(e) => set({ autoUpTo: e.target.value })}
+            />
+          </InputGroup>
+          <FieldDescription>{upError ?? "Above this, it asks you first."}</FieldDescription>
+        </Field>
+      )}
+      {missing.length > 0 && (
+        <p className="rounded-md bg-warning/10 px-3 py-2 text-[0.8125rem] leading-relaxed text-warning">
+          To let {who} buy without asking you, add {missing.join(" and ")} below.
+        </p>
+      )}
+      {wallet && (
+        <p className="text-xs text-muted-foreground">
+          Pays from its own wallet for this service:{" "}
+          <span className="font-mono text-foreground" translate="no" title={wallet}>
+            {`${wallet.slice(0, 8)}…${wallet.slice(-6)}`}
+          </span>{" "}
+          on Base.
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The Real-world tab: which Laso services the agent may pay for, saved in its guardrails like the
+ * apps. Each has its own wallet on Base, so the proof knows which service a payment is for, and
+ * checks its max and, unless the owner lets it buy on its own, the owner's approval.
+ */
+function RealWorld({ onOpenLimits }: { onOpenLimits: () => void }) {
+  const t = useTyphoon()
+  const d = t.session.draft
+  const [usdcAdded, setUsdcAdded] = useState(false)
+  const who = t.vaultLabel
+  const mainnet = t.settings.chainId === "SN_MAIN"
+  const bridgeOut = bridgeOutAdapter(t.settings.chainId)
+  const services = d.services ?? []
+  const per = perPeriod(d.window)
+  const usdcAt = mainnet ? usdcRule(d, MAINNET.USDC) : -1
+  const usdc = usdcAt >= 0 ? d.rules[usdcAt] : undefined
+  const largest = services.reduce((m, sv) => Math.max(m, Number(dollarText(sv.maxPerPurchase) || "0")), 0)
+  const usdcBelow = usdc && largest > 0 && Number(usdc.perTx || "0") < largest
+  const toggle = (kind: number, on: boolean) => {
+    if (on) {
+      let added = false
+      t.updateDraft((x) => {
+        added = turnOnService(x, kind, { bridgeOut, usdc: mainnet ? MAINNET.USDC : undefined }).usdcAdded
+      })
+      if (added) setUsdcAdded(true)
+    } else {
+      t.updateDraft((x) => turnOffService(x, kind, { bridgeOut }))
+    }
+  }
+  return (
+    <>
+      <Section
+        id="real-world"
+        title="What it can buy"
+        description={`Choose what ${who} can pay for in the real world, with your USDC, through Laso. Your choices are saved in its guardrails: it can’t use anything you leave off.`}
+      >
+        <FieldGroup>
+          {!mainnet && (
+            <Alert>
+              <CreditCardIcon />
+              <AlertDescription>
+                On the test network your choices and approvals are saved like on Mainnet, but {who} can’t
+                buy anything: Laso works only on Mainnet.
+              </AlertDescription>
+            </Alert>
+          )}
+          {REAL_WORLD_SERVICES.map((info) => {
+            const on = services.some((sv) => sv.kind === info.kind)
+            return (
+              <div key={info.kind} className="flex flex-col gap-3">
+                <Field orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel htmlFor={`service-${info.kind}`} className="flex flex-wrap items-center gap-2">
+                      {info.name}
+                      {info.needsIdCheck && <Badge variant="neutral">ID check with Laso</Badge>}
+                    </FieldLabel>
+                    <FieldDescription>{info.description}</FieldDescription>
+                  </FieldContent>
+                  <Switch
+                    id={`service-${info.kind}`}
+                    checked={on}
+                    onCheckedChange={(v) => toggle(info.kind, v)}
+                  />
+                </Field>
+                {on && <ServiceSettings kind={info.kind} />}
+              </div>
+            )
+          })}
+          {services.length > 0 && t.serviceWallet(services[0].kind) === undefined && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button variant="outline" size="sm" onClick={() => void t.openServiceWallets()} disabled={t.busy.guardrails}>
+                {t.busy.guardrails ? <Spinner data-icon="inline-start" /> : <CreditCardIcon data-icon="inline-start" />}
+                {t.busy.guardrails ? "Waiting for your wallet…" : "Show its wallets"}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                One signature with your wallet. It’s free and sends nothing. Saving asks for it too.
+              </span>
+            </div>
+          )}
+          {services.length > 0 && mainnet && !usdc && (
+            <p className="text-[0.8125rem] text-muted-foreground">
+              Purchases count toward your dollar limits:{" "}
+              {d.usdcPerWindow?.trim() ? `$${dollarText(d.usdcPerWindow)} ${per}` : "set them"} under{" "}
+              <button
+                type="button"
+                onClick={onOpenLimits}
+                className="rounded-sm font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                Spending &amp; wallets
+              </button>
+              .
+            </p>
+          )}
+          {services.length > 0 && usdc && (
+            <Field>
+              <FieldLabel htmlFor="real-world-period">{maxPerPeriod(d.window, "USDC")}</FieldLabel>
+              <InputGroup className="sm:w-56">
+                <InputGroupAddon>
+                  <InputGroupText>$</InputGroupText>
+                </InputGroupAddon>
+                <InputGroupInput
+                  id="real-world-period"
+                  name="real-world-period"
+                  value={usdc.perWindow}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  onChange={(e) =>
+                    t.updateDraft((x) => {
+                      const i = usdcRule(x, MAINNET.USDC)
+                      if (i >= 0) x.rules[i].perWindow = e.target.value
+                    })
+                  }
+                />
+              </InputGroup>
+              <FieldDescription>
+                All of {who}’s USDC spending {per}, every purchase included.
+                {usdcAdded ? " Added for you: change it here or under Spending & wallets." : ""}
+              </FieldDescription>
+            </Field>
+          )}
+          {usdcBelow && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  t.updateDraft((x) => {
+                    const i = usdcRule(x, MAINNET.USDC)
+                    if (i >= 0) x.rules[i].perTx = String(largest)
+                  })
+                }
+              >
+                Raise it to ${largest}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                {who} can spend at most ${usdc!.perTx || "0"} of USDC per payment, so purchases above that are refused.
+              </span>
+            </div>
+          )}
+        </FieldGroup>
+      </Section>
+      {services.length > 0 && (
+        <Section
+          id="real-world-profile"
+          title="Delivery and receipts"
+          description={`${who} uses these when it checks out, and can’t change them. Needed before it can buy on its own.`}
+        >
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="delivery-address">Delivery address</FieldLabel>
+              <Textarea
+                id="delivery-address"
+                name="delivery-address"
+                rows={3}
+                value={d.deliveryAddress ?? ""}
+                placeholder={"Name\nStreet and number\nCity, postal code, country"}
+                autoComplete="shipping street-address"
+                onChange={(e) => t.updateDraft((x) => void (x.deliveryAddress = e.target.value))}
+              />
+              <FieldDescription>Things it buys are sent only here.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="receipt-email">Email for receipts</FieldLabel>
+              <Input
+                id="receipt-email"
+                name="receipt-email"
+                type="email"
+                className="sm:w-80"
+                value={d.receiptEmail ?? ""}
+                placeholder="you@example.com"
+                autoComplete="email"
+                spellCheck={false}
+                onChange={(e) => t.updateDraft((x) => void (x.receiptEmail = e.target.value))}
+              />
+              <FieldDescription>Shops send every receipt here, so you see each purchase.</FieldDescription>
+            </Field>
+          </FieldGroup>
+        </Section>
+      )}
+      {services.length > 0 && (
+        <Section
+          id="real-world-approvals"
+          title="Approving a purchase"
+          description={`When a purchase needs your OK, ${who} sends you a link. Open it, check what it buys and tap Approve: no wallet popup. An approval works once, for one hour, up to the amount shown.`}
+        >
+          <Alert variant="warning">
+            <TriangleAlertIcon />
+            <AlertDescription>
+              Typhoon checks which service each payment is for, its amount and your approval. It can’t
+              see the item a shop sells: keep each max per purchase at what you’re willing to spend at
+              once, and choose “Ask me every time” where you want to see each purchase first.
+            </AlertDescription>
+          </Alert>
+        </Section>
+      )}
+    </>
+  )
+}
+
 function Ciphertext() {
   const t = useTyphoon()
   const e = t.session.encrypted
@@ -1101,7 +1245,11 @@ const cap = (x: string) => x[0].toUpperCase() + x.slice(1)
  * The draft as short label/value rows for the rail: same meaning as describeDraft (which still
  * drives the warnings count), in the fewest words. Display only.
  */
-function summaryRows(d: Draft, tokenName: (token: string) => string | undefined): SummaryRow[] {
+function summaryRows(
+  d: Draft,
+  tokenName: (token: string) => string | undefined,
+  bridgeOut?: bigint
+): SummaryRow[] {
   const per = perPeriod(d.window)
   const rows: SummaryRow[] = []
   const dollars = (v?: string) => {
@@ -1139,11 +1287,14 @@ function summaryRows(d: Draft, tokenName: (token: string) => string | undefined)
       : { label: "Can pay", value: "Any wallet", sub: "No list of wallets", warn: true }
   )
   rows.push({ label: "Withdrawals", value: d.allowWithdraw ? "Allowed" : "Not allowed" })
-  const apps = d.protocols.map((p) => {
+  // The bridge real-world purchases use is shown as its own row, not as an app.
+  const services = d.services ?? []
+  const apps = d.protocols.flatMap((p) => {
     try {
-      return protocolName(BigInt(p)) ?? "Another app"
+      if (services.length && bridgeOut !== undefined && BigInt(p) === bridgeOut) return []
+      return [protocolName(BigInt(p)) ?? "Another app"]
     } catch {
-      return "Another app"
+      return ["Another app"]
     }
   })
   rows.push(
@@ -1153,6 +1304,37 @@ function summaryRows(d: Draft, tokenName: (token: string) => string | undefined)
         : { label: "Apps", value: apps.join(", "), sub: "It picks the price", warn: true }
       : { label: "Apps", value: "None" }
   )
+  if (services.length) {
+    const alone = services.filter((sv) => sv.mode !== "ask").length
+    rows.push({
+      label: "Real world",
+      value:
+        services.length === 1
+          ? (serviceByKind(services[0].kind)?.name ?? "1 service")
+          : `${services.length} services`,
+      sub: alone === 0 ? "Asks you every time" : alone === services.length ? "Buys on its own" : `${alone} on its own`,
+      warn: services.some((sv) => !sv.maxPerPurchase.trim()),
+    })
+  } else {
+    rows.push({ label: "Real world", value: "Nothing" })
+  }
+  const tr = d.trading
+  if (tr) {
+    const tokens = tr.tokens.filter((x) => x.trim()).length
+    rows.push({
+      label: "Trading",
+      value: tr.mode === "ask" ? "Asks you for every buy" : `On its own up to $${(tr.autoUpTo || "?").replace(/^\$/, "")}`,
+      sub:
+        (tr.list === "allow"
+          ? `${tokens} ${tokens === 1 ? "token" : "tokens"}`
+          : tokens
+            ? `Any token but ${tokens}`
+            : "Any token") + (tr.onlyTrade ? ", trading only" : ""),
+      warn: tr.list === "allow" && !tokens,
+    })
+  } else {
+    rows.push({ label: "Trading", value: "Off" })
+  }
   rows.push({
     label: "Ends",
     value: d.expiry === "never" ? "No end date" : `After ${d.expiryDays || "?"}\u00a0days`,
@@ -1163,7 +1345,7 @@ function summaryRows(d: Draft, tokenName: (token: string) => string | undefined)
 function PolicyRail() {
   const t = useTyphoon()
   const s = t.session
-  const rows = summaryRows(s.draft, (token) => t.tokenName(token))
+  const rows = summaryRows(s.draft, (token) => t.tokenName(token), bridgeOutAdapter(t.settings.chainId))
   const state = s.draftDirty
     ? { variant: "warning" as const, word: "Unsaved changes" }
     : s.draftSaved
@@ -1312,6 +1494,14 @@ function Editor() {
           <BlocksIcon />
           Apps
         </TabsTrigger>
+        <TabsTrigger value="real-world" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+          <ShoppingBagIcon />
+          Real-world
+        </TabsTrigger>
+        <TabsTrigger value="trading" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+          <CandlestickChartIcon />
+          Trading
+        </TabsTrigger>
       </TabsList>
       <div className="grid gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col">
@@ -1331,6 +1521,18 @@ function Editor() {
           >
             <Protocols onOpenLimits={openLimits} />
           </TabsContent>
+          <TabsContent
+            value="real-world"
+            className="flex min-w-0 flex-col gap-5 rounded-xl text-base outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+          >
+            <RealWorld onOpenLimits={openLimits} />
+          </TabsContent>
+          <TabsContent
+            value="trading"
+            className="flex min-w-0 flex-col gap-5 rounded-xl text-base outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+          >
+            <TradingRulesTab />
+          </TabsContent>
         </div>
         <div className="@4xl/main:sticky @4xl/main:top-20 @4xl/main:self-start">
           <PolicyRail />
@@ -1349,7 +1551,7 @@ export function GuardrailsPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Guardrails"
-        description={`What ${ready ? t.vaultLabel : "an agent"} can spend, who it can pay, and which apps it can use. They hold even if the agent makes a mistake or is tricked by a prompt injection. Only your wallet can change them.`}
+        description={`What ${ready ? t.vaultLabel : "an agent"} can spend, who it can pay, which apps it can use, and how it trades. They hold even if the agent makes a mistake or is tricked by a prompt injection. Only your wallet can change them.`}
         actions={
           ready &&
           (v ? (

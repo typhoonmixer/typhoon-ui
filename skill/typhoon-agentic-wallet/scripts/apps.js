@@ -14,7 +14,7 @@
 //
 // Checked on Starknet mainnet on 2026-12-06, from each app's contracts (their ABIs and views) and
 // the calls each app's own web app makes, and by simulating the calls built here from an account
-// holding the tokens (no funds moved): see docs/ARCHITECTURE.md, "Apps through shadow accounts".
+// holding the tokens (no funds moved).
 import { num } from "starknet";
 import { U128_MAX } from "./constants.js";
 import { shadowCall } from "./shadow.js";

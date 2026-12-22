@@ -213,3 +213,12 @@ export function protocolName(adapter: bigint): string | undefined {
   const p = [...protocolsFor("SN_MAIN"), ...SEPOLIA_PROTOCOLS].find((p) => p.adapter === adapter)
   return p ? plain(p).name : undefined
 }
+
+/**
+ * The Privacy Bridge's outbound adapter on this network (mainnet only), which real-world payments
+ * use to bring USDC to the agent's card wallet on Base. Not offered as an app of its own yet.
+ */
+export function bridgeOutAdapter(chainId: string): bigint | undefined {
+  if (chainId !== "SN_MAIN") return undefined
+  return protocolsFor(chainId).find((p) => p.id === "bridge-out")?.adapter
+}

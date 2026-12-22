@@ -14,3 +14,7 @@ export * from "./submitter.ts";
 export * from "./agent.ts";
 export * from "./protocols.ts";
 export * from "./shadow.ts";
+export * from "./approvals.ts";
+export * from "./services.ts";
+export * from "./evm.ts";
+export * from "./trading.ts";

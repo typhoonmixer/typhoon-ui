@@ -1,9 +1,19 @@
 // Guardrails draft (what the human edits) and its conversion to the SDK's Guardrails.
 // Ported unchanged from the original app.
 
-import type { Contact, Guardrails } from "./core/index.ts"
+import {
+  SERVICES,
+  serviceByKind,
+  serviceMode,
+  type Contact,
+  type Guardrails,
+  type RealWorldService,
+  type ServiceMode,
+  type ShoppingProfile,
+} from "./core/index.ts"
 import { formatUnits, parseUnits } from "../units.ts"
 import { networkProtocols } from "./networks.ts"
+import { type TradingDraft, rulesToTradingDraft, tradingDraftToRules } from "./trading.ts"
 
 /** ≈ 2 s per Starknet block. Only used to translate days/hours into block counts for display. */
 export const BLOCKS_PER_HOUR = 1_800n
@@ -49,6 +59,28 @@ export interface Draft {
    */
   usdcPerTx?: string
   usdcPerWindow?: string
+  /** The real-world services (Laso) the agent may pay for: only those turned on. */
+  services?: ServiceDraft[]
+  /** Where purchases are delivered, as the owner types it. Saved with the guardrails. */
+  deliveryAddress?: string
+  /** Where shops send receipts. Saved with the guardrails. */
+  receiptEmail?: string
+  /**
+   * The trading rules (the Trading tab), when the owner turned trading on: every app use is then a
+   * buy or a sale against USDC, held to these rules in every proof. Absent: off.
+   */
+  trading?: TradingDraft
+}
+
+/** One real-world service the owner turned on. */
+export interface ServiceDraft {
+  kind: number
+  /** The most one purchase may cost, fees included, in dollars as typed ("50"). */
+  maxPerPurchase: string
+  /** Ask the owner every time (the default), buy on its own up to `autoUpTo`, or always. */
+  mode: ServiceMode
+  /** For "auto-up-to": the most it buys without asking, in dollars as typed. */
+  autoUpTo: string
 }
 
 export const newRule = (): RuleDraft => ({
@@ -77,6 +109,9 @@ export const defaultDraft = (network?: { chainId: string; registry: string }): D
     : [],
   usdcPerTx: "",
   usdcPerWindow: "",
+  services: [],
+  deliveryAddress: "",
+  receiptEmail: "",
 })
 
 /** USDC has 6 decimals: "$100" is 100_000_000 USDC base units. */
@@ -176,10 +211,19 @@ function amount(
   return parseUnits(v, decimals)
 }
 
+/**
+ * The agent's wallet on Base for each real-world service (from the owner's connect signature), and
+ * whether the network can pay them (the Privacy Bridge's adapter, mainnet only).
+ */
+export interface RealWorldFacts {
+  walletOf(kind: number): string
+}
+
 export function draftToGuardrails(
   d: Draft,
   currentBlock: bigint | undefined,
-  tokens: TokenFacts
+  tokens: TokenFacts,
+  realWorld?: RealWorldFacts
 ): Guardrails {
   const current = currentBlock ?? 0n
   const days = BigInt(d.expiryDays || "0")
@@ -217,6 +261,8 @@ export function draftToGuardrails(
     ...recipientsOf(d),
     protocols: d.protocols.map((p) => BigInt(p)),
     ...usdcLimits(d),
+    ...servicesOf(d, realWorld),
+    ...(d.trading ? { trading: tradingDraftToRules(d.trading, (a) => tokens.nameOf(BigInt(a.trim()))) } : {}),
   }
 }
 
@@ -309,7 +355,8 @@ export function guardrailsToDraft(
   g: Guardrails,
   currentBlock: bigint | undefined,
   decimals: (token: bigint) => number,
-  contacts: Contact[] = []
+  contacts: Contact[] = [],
+  profile: ShoppingProfile = {}
 ): Draft {
   const nameOf = new Map(contacts.map((c) => [c.address, c.name]))
   const left = g.expiryBlock === 0n ? 0n : g.expiryBlock - (currentBlock ?? 0n)
@@ -338,5 +385,145 @@ export function guardrailsToDraft(
     protocols: g.protocols.map((x) => `0x${x.toString(16)}`),
     usdcPerTx: usdc ? formatUnits(g.usdcMaxPerTx!, USDC_DECIMALS) : "",
     usdcPerWindow: usdc ? formatUnits(g.usdcMaxPerWindow!, USDC_DECIMALS) : "",
+    services: (g.realWorld ?? []).map(serviceToDraft),
+    deliveryAddress: profile.deliveryAddress ?? "",
+    receiptEmail: profile.email ?? "",
+    ...(g.trading ? { trading: rulesToTradingDraft(g.trading) } : {}),
   }
 }
+
+// Real-world payments (Laso; docs/REAL_WORLD_PAYMENTS.md). Each service the owner turns on has its
+// own wallet on Base; the agent bridges USDC to it for each purchase, and the guardrails derive
+// checks that bridge: the service is on, the purchase is within its max, and above what the agent
+// may buy on its own, the owner approved it. The services are saved in the guardrails, like the
+// apps; the delivery address and the receipt email are saved with them (owner-signed, read-only
+// for the agent).
+
+const dollarsOf = (units: bigint): string => formatUnits(units, USDC_DECIMALS)
+
+function serviceToDraft(s: RealWorldService): ServiceDraft {
+  const mode = serviceMode(s)
+  return {
+    kind: s.kind,
+    maxPerPurchase: dollarsOf(s.maxUsdcPerPurchase),
+    mode,
+    autoUpTo: mode === "auto-up-to" ? dollarsOf(s.autoMaxUsdc) : "",
+  }
+}
+
+const serviceName = (kind: number): string => serviceByKind(kind)?.name ?? `Service ${kind}`
+
+/** Card services pay shops that ship things: buying on their own needs a delivery address. */
+export const SHIPS_GOODS: readonly number[] = [1, 2]
+
+/** What still has to be filled in before a service may buy on its own (empty: nothing). */
+export function autoModeMissing(d: Draft, kind: number): string[] {
+  const missing: string[] = []
+  if (!(d.receiptEmail ?? "").trim()) missing.push("the email for receipts")
+  if (SHIPS_GOODS.includes(kind) && !(d.deliveryAddress ?? "").trim()) missing.push("the delivery address")
+  return missing
+}
+
+/** The services as the guardrails store them, each with its wallet. */
+function servicesOf(d: Draft, realWorld: RealWorldFacts | undefined): Pick<Guardrails, "realWorld"> {
+  const services = d.services ?? []
+  if (!services.length) return {}
+  if (!realWorld)
+    throw new Error("Sign with your wallet to set up real-world purchases, then save again.")
+  const email = (d.receiptEmail ?? "").trim()
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    throw new Error("Real-world purchases: the email for receipts isn’t a valid email address.")
+  return {
+    realWorld: services.map((sv) => {
+      const name = serviceName(sv.kind)
+      const typed = sv.maxPerPurchase.trim().replace(/^\$/, "")
+      if (!typed) throw new Error(`${name}: enter the most one purchase can cost.`)
+      const max = amount(typed, USDC_DECIMALS, "the most per purchase", name)
+      if (max === 0n) throw new Error(`${name}: the most per purchase must be above $0.`)
+      let auto = 0n
+      if (sv.mode !== "ask") {
+        const missing = autoModeMissing(d, sv.kind)
+        if (missing.length)
+          throw new Error(`${name}: to let it buy without asking you, add ${missing.join(" and ")} first.`)
+      }
+      if (sv.mode === "auto") auto = max
+      if (sv.mode === "auto-up-to") {
+        const up = sv.autoUpTo.trim().replace(/^\$/, "")
+        if (!up) throw new Error(`${name}: enter the most it can spend without asking you.`)
+        auto = amount(up, USDC_DECIMALS, "the most without asking", name)
+        if (auto === 0n) throw new Error(`${name}: use an amount above $0, or choose “Ask me every time”.`)
+        if (auto > max) throw new Error(`${name}: what it can spend without asking can’t be more than its most per purchase.`)
+      }
+      return { kind: sv.kind, wallet: BigInt(realWorld.walletOf(sv.kind)), maxUsdcPerPurchase: max, autoMaxUsdc: auto }
+    }),
+  }
+}
+
+/** The delivery address and receipt email, as saved with the guardrails (only with a service on). */
+export function draftToProfile(d: Draft): ShoppingProfile {
+  if (!(d.services ?? []).length) return {}
+  return {
+    ...((d.deliveryAddress ?? "").trim() ? { deliveryAddress: d.deliveryAddress!.trim() } : {}),
+    ...((d.receiptEmail ?? "").trim() ? { email: d.receiptEmail!.trim() } : {}),
+  }
+}
+
+const same = (a: string, b: bigint): boolean => {
+  try {
+    return a.trim() !== "" && BigInt(a.trim()) === b
+  } catch {
+    return false
+  }
+}
+
+/** The USDC rule's index, or -1. */
+export function usdcRule(d: Draft, usdc: bigint): number {
+  return d.rules.findIndex((r) => same(r.token, usdc))
+}
+
+/** The service's draft, when it is on. */
+export function serviceDraft(d: Draft, kind: number): ServiceDraft | undefined {
+  return (d.services ?? []).find((s) => s.kind === kind)
+}
+
+/** Weekly spending for purchases, when USDC has no limit yet: four purchases at the max. */
+const periodFor = (perPurchase: string): string => String(Math.max(Number(perPurchase) * 4, 0) || 200)
+
+/**
+ * Turns a service on, in "Ask me every time", with Laso's suggested max per purchase. On a network
+ * with the Privacy Bridge (`bridgeOut`), the bridge is allowed (it is how USDC reaches the
+ * service's wallet), and USDC gets a limit if it has none (`usdc`): a purchase is a USDC payment.
+ * Returns whether a USDC limit was added, for the page to say.
+ */
+export function turnOnService(
+  d: Draft,
+  kind: number,
+  p: { bridgeOut?: bigint; usdc?: bigint }
+): { usdcAdded: boolean } {
+  const info = serviceByKind(kind)
+  const services = d.services ?? []
+  if (!services.some((s) => s.kind === kind)) {
+    services.push({ kind, maxPerPurchase: String(info?.suggestedMaxUsd ?? 50), mode: "ask", autoUpTo: "" })
+    services.sort((a, b) => a.kind - b.kind)
+  }
+  d.services = services
+  if (p.bridgeOut !== undefined && !d.protocols.some((x) => same(x, p.bridgeOut!)))
+    d.protocols.push(`0x${p.bridgeOut.toString(16)}`)
+  let usdcAdded = false
+  if (p.usdc !== undefined && usdcRule(d, p.usdc) < 0 && !hasUsdcDraft(d)) {
+    const max = serviceDraft(d, kind)!.maxPerPurchase
+    d.rules.push({ token: `0x${p.usdc.toString(16)}`, perTx: max, perWindow: periodFor(max) })
+    usdcAdded = true
+  }
+  return { usdcAdded }
+}
+
+/** Turns a service off; with the last one off, the bridge leaves the apps (it is offered nowhere else). */
+export function turnOffService(d: Draft, kind: number, p: { bridgeOut?: bigint }): void {
+  d.services = (d.services ?? []).filter((s) => s.kind !== kind)
+  if (!d.services.length && p.bridgeOut !== undefined)
+    d.protocols = d.protocols.filter((x) => !same(x, p.bridgeOut!))
+}
+
+/** Every service the page offers, in order. */
+export const REAL_WORLD_SERVICES = SERVICES

@@ -48,3 +48,17 @@ test("Typhoon's fee (a Withdrawal to the registry) never makes a payment look li
   })
   assert.deepEqual(classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE), ev(POOL, WITHDRAWAL, ADAPTER, USD)] }, POOL, adapters, fees).kind, "app")
 })
+
+test("a bridge out's reservation (USDC withdrawn to the registry) is the bridge's, not a private payment", () => {
+  const REGISTRY = 0x107c33n
+  const BRIDGE = 0xb41dn
+  const USDC = 0x3306n
+  const fees = new Set([REGISTRY])
+  const bridge = { feeToken: STRK_FEE, adapter: BRIDGE }
+  assert.deepEqual(
+    classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE), ev(POOL, WITHDRAWAL, REGISTRY, USDC)] }, POOL, new Set(), fees, bridge),
+    { kind: "app", adapter: BRIDGE, back: [] }
+  )
+  // The fee alone stays a private payment.
+  assert.deepEqual(classify({ events: [ev(POOL, WITHDRAWAL, REGISTRY, STRK_FEE)] }, POOL, new Set(), fees, bridge), { kind: "private", back: [] })
+})

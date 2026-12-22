@@ -219,7 +219,7 @@ n   = 2 for a bridge out (it prepays its release, which pays nothing), else 1
   its agents' vaults, including pulling their money back. The app makes the wallet sign twice
   before the first agent is created and refuses if the two differ.
 * **Agent history (Agents → History).** Read from the chain with `k`, no indexer (the viewing
-  key never leaves the tab; audit TY-02): `readAgentTxs` in `app/src/lib/typhoon/history.ts`.
+  key never leaves the tab): `readAgentTxs` in `app/src/lib/typhoon/history.ts`.
   Spend record `n` sits in registry slot `stateSlotId(computeIdentityKey(vault, k, registry), n)`;
   its `last_block` is the proving block, and the transaction is the registry `StateAdvanced`
   event with that `slot_id` within 300 blocks after it. Its receipt classifies it: a pool

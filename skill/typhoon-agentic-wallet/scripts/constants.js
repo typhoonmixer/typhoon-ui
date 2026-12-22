@@ -16,15 +16,45 @@ export const TAGS = {
     STRK20_IDENTITY_KEY: ss("IDENTITY_KEY_TAG:V1"),
     /** STRK20's tag for a note id. */
     STRK20_NOTE_ID: ss("NOTE_ID_TAG:V1"),
+    STRK20_NULLIFIER: ss("NULLIFIER_TAG:V1"),
     /** The call a bridge out's reserved note may pay. */
     RESERVATION: ss("TYPHOON_RESERVATION:V1"),
+    /** Where the owner's approval of a real-world purchase is stored, keyed by the viewing key. */
+    APPROVAL_SLOT: ss("TYPHOON_APPROVAL_SLOT:V1"),
+    /** The index of the first approval for a service wallet that may still be used. */
+    APPROVAL_FLOOR: ss("TYPHOON_APPROVAL_FLOOR:V1"),
+    /** The secret an approval's signed message starts with (so its signature links to no vault). */
+    APPROVAL_SECRET: ss("TYPHOON_APPROVAL_SECRET:V1"),
+    /** The hash of the purchase (the cart) an approval is for. */
+    PURCHASE_INTENT: ss("TYPHOON_PURCHASE_INTENT:V1"),
+    /** The agent's Laso seed and its wallet per service (app: core/evm.ts). */
+    LASO_SEED: ss("TYPHOON_LASO_SEED:V1"),
+    LASO_WALLET: ss("TYPHOON_LASO_WALLET:V1"),
 };
-export const GUARDRAILS_VERSION = 5n;
+export const GUARDRAILS_VERSION = 6n;
+/** The previous version, still read: version 6 without the real-world services. */
+export const GUARDRAILS_V5 = 5n;
+/** Version 6 with the trading rules after the services (trading.js). */
+export const GUARDRAILS_V7 = 7n;
+/** Real-world services (Laso products) the owner may allow at once. */
+export const MAX_SERVICES = 8;
+/** Felts per service: its kind, its wallet, its max per purchase, its max without approval. */
+export const SERVICE_LEN = 4;
+/** EVM addresses (a service wallet on Base) are 20 bytes. */
+export const EVM_ADDRESS_BOUND = 2n ** 160n;
+/** Base's CCTP domain: the only chain a service wallet is paid on. */
+export const BASE_CCTP_DOMAIN = 6;
+/** Approvals the derive looks at past the first one that may still be used. */
+export const MAX_APPROVAL_SCAN = 8;
+/** The most approval slots the derive reads (used and expired ones are passed over uncounted). */
+export const MAX_APPROVAL_READS = 64;
 export const MAX_TOKEN_RULES = 4;
 /** Addresses the owner may list (version 4; versions 2 and 3 held 8). */
 export const MAX_RECIPIENTS = 100;
-/** Felts the registry keeps for recipient names: a tag and (address, name) per recipient. */
-export const CONTACTS_MAX_LEN = 1 + 2 * MAX_RECIPIENTS;
+/** Words of the owner's shopping profile (delivery address, receipt email), 31 bytes each. */
+export const MAX_PROFILE_WORDS = 16;
+/** Felts the registry keeps for recipient names (and, after them, the shopping profile). */
+export const CONTACTS_MAX_LEN = 1 + 2 * MAX_RECIPIENTS + 2 * MAX_PROFILE_WORDS;
 /** UTF-8 bytes in a recipient's name (one felt). */
 export const MAX_CONTACT_NAME_BYTES = 31;
 /** STRK20 adapters (DeFi protocols) the owner may let the agent call. */
@@ -40,8 +70,8 @@ export const GUARDRAILS_V3_LEN = GUARDRAILS_V2_LEN + 2; // 42
  * only the recipients (no padding). This is its length with no recipient.
  */
 export const GUARDRAILS_FIXED_LEN = 6 + 3 * MAX_TOKEN_RULES + 1 + MAX_PROTOCOLS + 2 + 1; // 34
-/** Version 4 with the longest recipient list. */
-export const GUARDRAILS_MAX_LEN = GUARDRAILS_FIXED_LEN + 2 * MAX_RECIPIENTS; // 234
+/** Version 6 with the longest recipient list and every service. */
+export const GUARDRAILS_MAX_LEN = GUARDRAILS_FIXED_LEN + 2 * MAX_RECIPIENTS + 1 + SERVICE_LEN * MAX_SERVICES + 44; // 311, with trading rules for 12 tokens
 /** Version 2 spend records (no USDC total): 10 felts. */
 export const STATE_V2_LEN = 2 + 2 * MAX_TOKEN_RULES; // 10
 export const STATE_LEN = STATE_V2_LEN + 1; // 11
@@ -58,6 +88,7 @@ export const OWNER_ACTIONS = {
     SET_AGENT: ss("set_agent"),
     PAUSE: ss("pause"),
     UNPAUSE: ss("unpause"),
+    APPROVE_PURCHASE: ss("approve_purchase"),
     EXECUTE: ss("execute"),
     UPGRADE: ss("upgrade"),
     SET_NAME: ss("set_name"),
