@@ -334,7 +334,7 @@ export interface TyphoonState {
   /** Edits the guardrails draft. `seed` marks a default filled in by the app, not an owner edit. */
   updateDraft: (fn: (d: Draft) => void, opts?: { seed?: boolean }) => void
   connectWallet: () => Promise<void>
-  switchToSepolia: () => Promise<void>
+  switchToMainnet: () => Promise<void>
   refresh: () => Promise<void>
   /**
    * Creates the owner's next agent in one go: its vault and access key, then private payments
@@ -1393,7 +1393,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     toast.success("Wallet disconnected")
   }
 
-  async function switchToSepolia(): Promise<void> {
+  async function switchToMainnet(): Promise<void> {
     const wallet = session.wallet
     if (!wallet) {
       await connectWallet()
@@ -1401,7 +1401,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     }
     setSwitching(true)
     try {
-      const target = hexChainId("SN_SEPOLIA") as constants.StarknetChainId
+      const target = hexChainId("SN_MAIN") as constants.StarknetChainId
       if (session.account) {
         await session.account.switchStarknetChain(target)
       } else {
@@ -2672,7 +2672,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       force()
     },
     connectWallet,
-    switchToSepolia,
+    switchToMainnet,
     refresh,
     createVault,
     creation,

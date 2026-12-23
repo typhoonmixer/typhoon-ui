@@ -301,12 +301,12 @@ export function UnsupportedNetwork() {
     <Blocked
       tone="warning"
       title={`Typhoon isn’t deployed on ${name} yet`}
-      description="Switch your wallet to Sepolia to keep going. Nothing changes for your wallet or its funds."
+      description="Switch your wallet to Starknet mainnet to keep going. Nothing changes for your wallet or its funds."
       icon={<GlobeIcon className="size-6" aria-hidden />}
       action={
-        <Button onClick={() => void t.switchToSepolia()} disabled={t.switching || t.busy.connect}>
+        <Button onClick={() => void t.switchToMainnet()} disabled={t.switching || t.busy.connect}>
           {t.switching && <Spinner data-icon="inline-start" />}
-          Switch to Sepolia
+          Switch to Starknet mainnet
         </Button>
       }
     />
