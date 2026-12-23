@@ -85,7 +85,7 @@ function Breadcrumbs({ page }: { page: Page }) {
                 size="sm"
                 className="-mx-1.5 h-8 min-w-0 gap-2 px-1.5 font-medium"
               >
-                <AgentAvatar index={entry.index} label={entry.label} size="xs" />
+                <AgentAvatar index={entry.index} avatar={entry.avatar} size="xs" />
                 <span className="sr-only">Switch agent. Showing</span>
                 <span className="max-w-[9rem] truncate sm:max-w-[14rem]">{entry.label}</span>
                 <ChevronsUpDownIcon className="text-faint" data-icon="inline-end" />

@@ -18,12 +18,14 @@ import * as React from "react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { cleanAgentLabel, defaultAvatar, type AvatarCode } from "@/lib/agent-profile"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Address } from "@/components/typhoon/address"
-import { AgentAvatar } from "@/components/typhoon/agent-avatar"
+import { AgentAvatar, AvatarPicker } from "@/components/typhoon/agent-avatar"
 import { addAgent, useSwitchAgent } from "@/components/typhoon/agent-switch"
 import { ConnectEmpty, LockedEmpty, PageSkeleton, UnsupportedNetwork } from "@/components/typhoon/gate"
 import { HandoffCard } from "@/components/typhoon/handoff-card"
@@ -39,56 +41,73 @@ import { AgentActions, AgentControls } from "@/pages/agent"
 import { AgentHistory } from "@/pages/agent-history"
 import { RegistrationAlert } from "@/pages/vault"
 
-/** The agent's name as the detail's title, with a rename button (names live in this browser only). */
+/** Save both fields with one owner action. Browsing icons and cancelling are local. */
 function AgentTitle({ vault }: { vault: VaultEntry }) {
   const t = useTyphoon()
-  const [editing, setEditing] = React.useState(false)
+  const [open, setOpen] = React.useState(false)
   const [name, setName] = React.useState(vault.label)
-  if (!editing)
-    return (
-      <div className="flex min-w-0 items-center gap-1">
-        <h2 className="heading truncate text-[1.375rem] leading-8">{vault.label}</h2>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground"
-          aria-label={`Rename ${vault.label}`}
-          title="Rename"
-          onClick={() => {
-            setName(vault.label)
-            setEditing(true)
-          }}
-        >
-          <PencilIcon className="size-3.5" />
-        </Button>
-      </div>
-    )
-  const save = () => {
-    setEditing(false)
-    if (name.trim() !== vault.label) void t.renameVault(vault.index, name)
+  const [avatar, setAvatar] = React.useState<AvatarCode>(vault.avatar ?? defaultAvatar(vault.index))
+  const [saving, setSaving] = React.useState(false)
+  const [failed, setFailed] = React.useState(false)
+  const clean = cleanAgentLabel(name) || defaultVaultLabel(vault.index)
+  const changed = clean !== vault.label || avatar !== vault.avatar
+  const busy = saving || t.busy.controls
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!changed || busy) return
+    setSaving(true)
+    setFailed(false)
+    const saved = await t.saveAgentProfile(vault.index, clean, avatar)
+    setSaving(false)
+    if (saved) setOpen(false)
+    else setFailed(true)
   }
   return (
-    <Input
-      // Focus follows the click on the rename button.
-      autoFocus
-      name="agent-name"
-      autoComplete="off"
-      spellCheck={false}
-      value={name}
-      maxLength={40}
-      aria-label="Agent name"
-      placeholder={defaultVaultLabel(vault.index)}
-      className="h-9 max-w-72 text-base font-semibold"
-      onChange={(e) => setName(e.target.value)}
-      onBlur={save}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur()
-        if (e.key === "Escape") {
-          setName(vault.label)
-          setEditing(false)
-        }
-      }}
-    />
+    <Dialog open={open} onOpenChange={(next) => {
+      if (saving) return
+      if (next) {
+        setName(vault.label)
+        setAvatar(vault.avatar ?? defaultAvatar(vault.index))
+        setFailed(false)
+      }
+      setOpen(next)
+    }}>
+      <h2 className="heading min-w-0 text-[1.375rem] leading-8">
+        <DialogTrigger asChild>
+          <button type="button" disabled={busy} aria-label={`Edit name and avatar for ${vault.label}`}
+            className="group flex max-w-full items-center gap-3 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ring">
+            <AgentAvatar index={vault.index} avatar={vault.avatar} size="xl" />
+            <span className="truncate">{vault.label}</span>
+            <PencilIcon className="size-4 shrink-0 text-faint group-hover:text-signal" aria-hidden />
+          </button>
+        </DialogTrigger>
+      </h2>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-[28rem]" showCloseButton={!saving}>
+        <DialogHeader>
+          <DialogTitle>Edit agent</DialogTitle>
+          <DialogDescription>Save the name and avatar together in your agent’s encrypted on-chain profile.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={save} className="flex min-w-0 flex-col gap-5">
+          <div className="flex items-center gap-3">
+            <AgentAvatar index={vault.index} avatar={avatar} size="xl" className="mt-5" />
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5 font-medium">
+              Agent name
+              <Input name="agent-name" autoComplete="off" spellCheck={false} value={name} maxLength={40}
+                placeholder={defaultVaultLabel(vault.index)} disabled={saving} onChange={(e) => setName(e.target.value)} />
+            </label>
+          </div>
+          <AvatarPicker value={avatar} onChange={setAvatar} disabled={saving} />
+          {failed && <StatusAlert status={t.status.controls?.kind === "err" ? t.status.controls :
+            { kind: "err", text: "Couldn’t confirm this change. Refresh your agents before trying again." }} />}
+          <DialogFooter className="-mx-5 -mb-5 flex-row justify-end">
+            <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={!changed || busy}>
+              {saving && <Spinner />}{saving ? "Saving…" : "Save changes"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -124,7 +143,7 @@ function AgentRow({
       >
         {selected && <span className="absolute inset-y-2.5 left-0 w-0.5 rounded-full bg-signal" aria-hidden />}
         <span className="flex min-w-0 items-center gap-3">
-          <AgentAvatar index={vault.index} label={vault.label} />
+          <AgentAvatar index={vault.index} avatar={vault.avatar} />
           <span className="flex min-w-0 flex-col leading-tight">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-sm font-medium">{vault.label}</span>
@@ -238,11 +257,9 @@ function SelectedAgent({ switching }: { switching: boolean }) {
       aria-label={entry.label}
     >
       <div className="flex flex-col gap-4 pt-4">
-        <div className="flex min-w-0 items-center gap-4">
-          <AgentAvatar index={entry.index} label={entry.label} size="xl" />
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <AgentTitle key={`${entry.index}:${entry.label}`} vault={entry} />
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="flex min-w-0 flex-col gap-2">
+          <AgentTitle key={entry.address.toString()} vault={entry} />
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:ml-[3.75rem] sm:-mt-2">
               <Badge variant={status.variant}>{status.word}</Badge>
               {entry.linked && (
                 <Badge variant="outline" title="Your wallet is shown publicly as this agent’s owner. Its payments stay private.">
@@ -251,7 +268,6 @@ function SelectedAgent({ switching }: { switching: boolean }) {
                 </Badge>
               )}
               <Address value={s.vault} className="text-muted-foreground [&_code]:text-xs" />
-            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

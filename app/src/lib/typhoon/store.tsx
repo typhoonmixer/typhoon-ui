@@ -7,6 +7,7 @@
 // One wallet may own several vaults (one per agent, numbered 0, 1, 2… in the registry). The pages
 // show the selected one; every vault's keys come from the same one signature (`forVault`).
 
+import { type AvatarCode, cleanAgentLabel, decodeProfile, defaultAvatar, encodeProfile } from "../agent-profile.ts"
 import {
   type EncryptedGuardrails,
   type KeySeed,
@@ -156,8 +157,9 @@ export interface VaultEntry {
   /** Its number in the registry (0 for the first). */
   index: number
   address: bigint
-  /** The agent's name, as the owner chose it in this browser ("Agent 1" by default). */
+  /** The display name never includes the encrypted profile’s avatar suffix. */
   label: string
+  avatar?: AvatarCode
   hasAgent: boolean
   paused: boolean
   /** True for a linked agent: its vault records the owner's wallet publicly (compliance mode). */
@@ -342,7 +344,7 @@ export interface TyphoonState {
    * `mode`: "private" (nothing names the wallet) or "linked" (the vault records the wallet
    * publicly as its owner; only the agent's activity stays private). Fixed for good.
    */
-  createVault: (label?: string, mode?: AgentMode) => Promise<void>
+  createVault: (label?: string, mode?: AgentMode, avatar?: AvatarCode) => Promise<void>
   /** Where creating an agent stands (undefined when none is running or shown). */
   creation?: CreateProgress
   /** Clears a finished or failed creation from the page. */
@@ -353,8 +355,8 @@ export interface TyphoonState {
   setVaultPaused: (index: number, paused: boolean) => Promise<void>
   /** Opens (or closes) the "create another vault" form on the Vault page. */
   setCreatingVault: (on: boolean) => void
-  /** Renames a vault's agent: saved in its vault, encrypted with its owner key (one wallet approval). */
-  renameVault: (index: number, label: string) => Promise<void>
+  /** Saves the name and avatar together using the existing encrypted name call. */
+  saveAgentProfile: (index: number, label: string, avatar: AvatarCode) => Promise<boolean>
   /** The selected vault's agent name. */
   vaultLabel: string
   /** Re-sign the vault-keys message and regenerate agent.env (Typhoon never stores them; the agent does). */
@@ -394,7 +396,7 @@ export type FundProgress = ForAgent &
   )
 
 /** Creating an agent: `created` once its vault exists (a failure after that leaves the agent). */
-export type CreateProgress = { index: number; agent: string; vault?: bigint } & (
+export type CreateProgress = { index: number; agent: string; avatar: AvatarCode; vault?: bigint } & (
   | { state: "running"; step: FundStep }
   | { state: "done" }
   | { state: "error"; message: string; created: boolean }
@@ -760,16 +762,20 @@ export function defaultVaultLabel(index: number): string {
   return `Agent ${index + 1}`
 }
 
-function vaultName(index: number): string {
-  const names = readStored<Record<string, string>>("names") ?? {}
-  const name = typeof names[index] === "string" ? names[index].trim() : ""
-  return name || defaultVaultLabel(index)
+function cachedProfile(index: number) {
+  const stored = readStored<Record<string, string>>("names")?.[index]
+  return decodeProfile(typeof stored === "string" ? stored : "")
 }
 
-function saveVaultName(index: number, label: string): void {
+function vaultName(index: number): string {
+  return session.vaults?.find((entry) => entry.index === index)?.label ||
+    cachedProfile(index).label || defaultVaultLabel(index)
+}
+
+// Cache the entire serialized value. The 40-character limit applies only to the display name.
+function cacheProfile(index: number, stored: string): void {
   const names = readStored<Record<string, string>>("names") ?? {}
-  const clean = label.replace(/\s+/g, " ").trim().slice(0, 40)
-  if (clean && clean !== defaultVaultLabel(index)) names[index] = clean
+  if (stored) names[index] = stored
   else delete names[index]
   writeStored("names", names)
 }
@@ -1099,7 +1105,8 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       }
       if (session.owner !== owner || session.seed !== seed) return
       if (seed) saveViewCache(owner, seed, addresses.length)
-      session.vaults = await Promise.all(
+      const profileScope = vaultStoreKey("names")
+      const entries = await Promise.all(
         addresses.map(async (address, index) => {
           const read = async (entrypoint: string) =>
             BigInt(
@@ -1123,11 +1130,13 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           const name = seed
             ? decryptAgentName(ownerKeysFromSeed(forVault(seed, index)).ownerKey, encryptedName)
             : undefined
-          if (name !== undefined) saveVaultName(index, name)
+          const profile = name === undefined ? cachedProfile(index) : decodeProfile(name)
+          if (name !== undefined && profileScope === vaultStoreKey("names")) cacheProfile(index, name)
           return {
             index,
             address,
-            label: vaultName(index),
+            label: profile.label || defaultVaultLabel(index),
+            avatar: profile.avatar,
             hasAgent: agentKey !== 0n,
             paused: paused !== 0n,
             linked: ownerAddress !== 0n,
@@ -1135,6 +1144,8 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           }
         })
       )
+      if (session.owner !== owner || session.seed !== seed || vaultStoreKey("names") !== profileScope) return
+      session.vaults = entries
       let index = session.vaultIndex ?? readStored<number>("selected") ?? 0
       if (!Number.isInteger(index) || index < 0 || index >= addresses.length)
         index = 0
@@ -1877,16 +1888,19 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
    * time it runs (the skill's `register`, vault.cairo `AgentCall::Register`); the app only shows
    * whether they are on (`session.poolPublicKey`).
    */
-  async function createVault(label?: string, mode: AgentMode = "private"): Promise<void> {
+  async function createVault(label?: string, mode: AgentMode = "private", avatar?: AvatarCode): Promise<void> {
     if (!settings.registry || !session.account || session.owner === undefined)
       return
     if (creation?.state === "running") return
     const owner = session.owner
     setBusy((b) => ({ ...b, vault: true }))
     setStatusState((st) => ({ ...st, vault: undefined }))
-    let tag: { index: number; agent: string; vault?: bigint } = {
-      index: session.vaults?.length ?? 0,
-      agent: label?.trim() || defaultVaultLabel(session.vaults?.length ?? 0),
+    const initialIndex = session.vaults?.length ?? 0
+    const clean = cleanAgentLabel(label ?? "")
+    let tag: { index: number; agent: string; avatar: AvatarCode; vault?: bigint } = {
+      index: initialIndex,
+      agent: clean || defaultVaultLabel(initialIndex),
+      avatar: avatar ?? defaultAvatar(initialIndex),
     }
     const step = (s: FundStep) => setCreation({ ...tag, state: "running", step: s })
     let created = false
@@ -1911,8 +1925,9 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       const index = (
         await reader().getVaultsOf((v) => ownerKeysFromSeed(forVault(opened, v)).ownerPublicKey)
       ).length
-      const name = label?.trim() || defaultVaultLabel(index)
-      tag = { index, agent: name }
+      const name = clean || defaultVaultLabel(index)
+      tag = { index, agent: name, avatar: avatar ?? defaultAvatar(index) }
+      const storedName = encodeProfile(name, tag.avatar)
       // The first agent's keys must come back from the wallet the same way every time: the
       // wallet signs once more and the two must match. Later agents were found with the same
       // signature, which already proves it.
@@ -1944,7 +1959,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
         registry: settings.registry,
         viewingPublicKey: keys.viewingPublicKey,
         agentPublicKey: keys.agentPublicKey,
-        name,
+        name: storedName,
         ownerAddress: mode === "linked" ? owner : undefined,
       })
       let sendError: unknown
@@ -1979,13 +1994,13 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       if (!ok) return fail(sendError)
       created = true
       rememberSeed(seed)
-      saveVaultName(index, name)
+      cacheProfile(index, storedName)
       writeStored("selected", index)
       session.vaultIndex = index
       clearSelectedVault()
       await refresh()
       const vault = session.vaults?.find((v) => v.index === index)?.address
-      tag = { index, agent: name, vault }
+      tag = { ...tag, vault }
       if (session.vaultIndex === index) {
         session.viewingKey = keys.viewingKey
         session.agent = keys
@@ -2284,29 +2299,32 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function renameVault(index: number, label: string): Promise<void> {
+  async function saveAgentProfile(index: number, label: string, avatar: AvatarCode): Promise<boolean> {
     const entry = session.vaults?.find((v) => v.index === index)
-    if (!entry) return
-    const before = entry.label
-    const clean = label.replace(/\s+/g, " ").trim().slice(0, 40) || defaultVaultLabel(index)
-    if (clean === before) return
-    // Shown at once; put back if the save doesn't go through.
-    saveVaultName(index, clean)
-    entry.label = vaultName(index)
-    force()
-    let ok = false
+    const scope = vaultStoreKey("names")
+    if (!entry || !scope) return false
+    const clean = cleanAgentLabel(label) || defaultVaultLabel(index)
+    if (clean === entry.label && avatar === entry.avatar) return true
+    const stored = encodeProfile(clean, avatar)
     try {
       const owner = await ownerAction(index, entry.address)
-      ok = await send(ownerCalls.setName({ ...owner, name: clean }), "controls", "Rename", undefined, {
-        agent: before,
+      if (scope !== vaultStoreKey("names")) return false
+      const saved = await send(ownerCalls.setName({ ...owner, name: stored }), "controls", "Update agent", undefined, {
+        agent: entry.label,
       })
+      // Keep the confirmed profile on screen and in the cache until the chain accepts the change.
+      if (!saved || scope !== vaultStoreKey("names")) return false
+      cacheProfile(index, stored)
+      const current = session.vaults?.find((v) => v.address === entry.address)
+      if (current) {
+        current.label = clean
+        current.avatar = avatar
+      }
+      force()
+      return true
     } catch (e) {
       setStatus("controls", errorText(e), "err")
-    }
-    if (!ok) {
-      saveVaultName(index, before)
-      entry.label = vaultName(index)
-      force()
+      return false
     }
   }
 
@@ -2667,7 +2685,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       if (on) setCreation((c) => (c?.state === "running" ? c : undefined))
       force()
     },
-    renameVault,
+    saveAgentProfile,
     vaultLabel: vaultName(session.vaultIndex ?? 0),
     recoverKeys,
     loadAgent,

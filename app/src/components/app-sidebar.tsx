@@ -131,7 +131,7 @@ function AgentGroupLabel() {
   const ok = agentStatus(entry).variant === "success"
   return (
     <>
-      <AgentAvatar index={entry.index} label={entry.label} size="xs" />
+      <AgentAvatar index={entry.index} avatar={entry.avatar} size="xs" />
       <span className="truncate text-sidebar-foreground">{entry.label}</span>
       <span
         role="img"

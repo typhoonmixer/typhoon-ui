@@ -4,7 +4,8 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
-import { AgentAvatar } from "@/components/typhoon/agent-avatar"
+import { defaultAvatar, type AvatarCode } from "@/lib/agent-profile"
+import { AgentAvatar, AvatarPicker } from "@/components/typhoon/agent-avatar"
 import { AgentSetupNotice, CreationPanel } from "@/components/typhoon/agent-setup"
 import { ConnectEmpty, LockedEmpty, PageSkeleton, UnsupportedNetwork } from "@/components/typhoon/gate"
 import { PageHeader, Section, SettingCard, Steps } from "@/components/typhoon/layout"
@@ -115,6 +116,7 @@ function CreateVault() {
   const count = t.session.vaults?.length ?? 0
   const another = count > 0
   const [name, setName] = React.useState("")
+  const [avatar, setAvatar] = React.useState<AvatarCode>(() => defaultAvatar(count))
   const [mode, setMode] = React.useState<AgentMode>("private")
   const agentName = name.trim() || defaultVaultLabel(count)
   const busy = t.busy.vault || t.creation?.state === "running"
@@ -128,7 +130,7 @@ function CreateVault() {
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (!busy) void t.createVault(name, mode)
+          if (!busy) void t.createVault(name, mode, avatar)
         }}
       >
         <SettingCard
@@ -168,7 +170,7 @@ function CreateVault() {
           }
         >
           <div className="flex items-start gap-4">
-            <AgentAvatar index={count} label={agentName} size="xl" className="transition-colors" />
+            <AgentAvatar index={count} avatar={avatar} size="xl" className="mt-6" />
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <label htmlFor="agent-name" className="text-sm font-medium">
                 Agent name
@@ -186,11 +188,11 @@ function CreateVault() {
                 onChange={(e) => setName(e.target.value)}
               />
               <span id="agent-name-hint" className="text-xs text-muted-foreground">
-                Only you see this name. You can change it any time. One click creates {agentName}, then you get its setup
-                file.
+                Your wallet encrypts the name and avatar together. You can edit both later.
               </span>
             </div>
           </div>
+          <AvatarPicker value={avatar} onChange={setAvatar} disabled={busy} />
           <ModeChoice value={mode} onChange={setMode} disabled={busy} />
           <StatusAlert status={t.status.vault} />
         </SettingCard>

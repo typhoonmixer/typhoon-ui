@@ -56,7 +56,7 @@ export function CreationPanel() {
   return (
     <Panel className="flex flex-col gap-6 p-5 sm:p-7" data-testid="create-progress">
       <div className="flex items-center gap-4">
-        <AgentAvatar index={c.index} label={name} size="xl" />
+        <AgentAvatar index={c.index} avatar={c.avatar} size="xl" />
         <div className="flex min-w-0 flex-col gap-1">
           <h2 className="heading truncate text-[1.25rem] leading-7">
             {c.state === "running" ? `Setting up ${name}` : `${name} is created`}

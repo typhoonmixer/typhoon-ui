@@ -135,7 +135,7 @@ export function AgentSwitchMenu({
             return (
               <DropdownMenuRadioItem key={v.index} value={String(v.index)} className="py-1.5">
                 <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <AgentAvatar index={v.index} label={v.label} size="sm" />
+                  <AgentAvatar index={v.index} avatar={v.avatar} size="sm" />
                   <span className="min-w-0 flex-1 truncate">{v.label}</span>
                   <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <span

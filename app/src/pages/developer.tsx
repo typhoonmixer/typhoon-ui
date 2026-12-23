@@ -209,7 +209,7 @@ function AgentStatus() {
     <Panel className="flex flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-3 px-5 pt-5 pb-3">
         <div className="flex min-w-0 items-center gap-3">
-          <AgentAvatar index={v.index} label={name} />
+          <AgentAvatar index={v.index} avatar={v.avatar} />
           <div className="flex min-w-0 flex-col leading-tight">
             <h2 className="heading truncate text-base leading-6">{name}</h2>
             <span className="num text-xs text-muted-foreground">

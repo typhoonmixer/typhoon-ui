@@ -471,7 +471,7 @@ function AllAgents() {
             >
               {selected && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-signal" aria-hidden />}
               <span className="flex min-w-0 items-center gap-3">
-                <AgentAvatar index={v.index} label={v.label} />
+                <AgentAvatar index={v.index} avatar={v.avatar} />
                 <span className="flex min-w-0 flex-col leading-tight">
                   <span className="truncate text-sm font-medium">{v.label}</span>
                   <span className="text-xs text-muted-foreground @lg:hidden">
@@ -600,7 +600,7 @@ function AgentStatusPanel() {
       <div className="surface overflow-hidden">
         <WalletBanner>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <AgentAvatar index={s.vaultIndex ?? 0} label={name} size="md" className="bg-white/15 text-white ring-white/30" />
+            <AgentAvatar index={s.vaultIndex ?? 0} avatar={s.vaults?.find((v) => v.index === s.vaultIndex)?.avatar} size="lg" />
             <h2 id="agent-state-title" className="min-w-0 text-xl font-semibold wrap-anywhere">{name}</h2>
             <Tooltip>
               <TooltipTrigger asChild>

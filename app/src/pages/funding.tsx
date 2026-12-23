@@ -174,7 +174,7 @@ function ToAgent({ children }: { children?: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-3 rounded-xl border px-4 py-3.5">
       <div className="flex items-center gap-3">
-        <AgentAvatar index={t.session.vaultIndex ?? 0} label={name} />
+        <AgentAvatar index={t.session.vaultIndex ?? 0} avatar={t.session.vaults?.find((v) => v.index === t.session.vaultIndex)?.avatar} />
         <span className="flex min-w-0 flex-1 flex-col leading-tight">
           <span className="text-xs text-muted-foreground">To</span>
           <span className="text-sm font-medium text-pretty">{name}’s private balance</span>

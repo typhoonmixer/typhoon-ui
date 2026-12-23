@@ -127,13 +127,6 @@
   --sidebar-ring: rgb(161 42 85 / 50%);
   --shadow-panel: 0 0 0 1px var(--border), 0 1px 2px rgb(15 26 44 / 5%), 0 2px 6px -2px rgb(15 26 44 / 5%);
   --shadow-float: 0 0 0 1px var(--border), 0 12px 32px -12px rgb(15 26 44 / 22%);
-  /* Agent avatars: quiet hues that sit beside the brand without competing with the eye. */
-  --avatar-1: #3d5877;
-  --avatar-2: #15654c;
-  --avatar-3: #7f4a05;
-  --avatar-4: #5b4f9a;
-  --avatar-5: #185d7e;
-  --avatar-6: #7a4a2a;
 }
 
 /* Dark: storm ink, a deck one step up, cloud text. */
@@ -183,12 +176,6 @@
   --sidebar-ring: rgb(227 90 132 / 55%);
   --shadow-panel: 0 0 0 1px var(--border), inset 0 1px 0 rgb(255 255 255 / 3%), 0 1px 2px rgb(0 0 0 / 30%);
   --shadow-float: 0 0 0 1px var(--border), 0 18px 40px -16px rgb(0 0 0 / 70%);
-  --avatar-1: #8aa4c3;
-  --avatar-2: #5cc8a3;
-  --avatar-3: #f0b35b;
-  --avatar-4: #a99cf0;
-  --avatar-5: #6cc0ea;
-  --avatar-6: #e0a27a;
 }
 
 @layer base {
