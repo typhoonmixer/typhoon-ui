@@ -1,0 +1,31 @@
+.agent-eyes {
+  transform: var(--gaze, var(--rest));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-float {
+    transform-origin: 24px 24px;
+    animation: agent-float 3.8s ease-in-out var(--phase) infinite;
+  }
+  .agent-body {
+    transform-origin: 24px 24px;
+    transform: var(--lean, translate(0, 0) rotate(0deg));
+    transition: transform 230ms cubic-bezier(0.22, 0.8, 0.28, 1);
+  }
+  .agent-eyes {
+    transition: transform 105ms ease-out;
+  }
+  .agent-blink {
+    transform-origin: 0 0;
+    animation: agent-blink 5.6s ease-in-out var(--phase) infinite;
+  }
+}
+
+@keyframes agent-float {
+  0%, 100% { transform: translateY(1px) rotate(-1.5deg); }
+  50% { transform: translateY(-1px) rotate(1.5deg); }
+}
+@keyframes agent-blink {
+  0%, 94%, 98%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.1); }
+}

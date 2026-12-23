@@ -1,8 +1,11 @@
 import { CheckIcon } from "lucide-react"
-import { useId } from "react"
+import { type CSSProperties, useId } from "react"
 
 import { AVATAR_CODES, defaultAvatar, type AvatarCode } from "@/lib/agent-profile"
 import { cn } from "@/lib/utils"
+
+import { trackAvatar } from "./avatar-motion"
+import "./agent-avatar.css"
 
 type Face = { name: string; color: string; shape: string; angle: number; x: number; y: number }
 
@@ -68,19 +71,32 @@ export function AgentAvatar({ index, avatar, size = "md", className }: {
 }) {
   const code = avatar ?? defaultAvatar(index)
   const face = faces[code]
+  const pose = {
+    "--rest": `translate(${face.x}px, ${face.y}px)`,
+    "--phase": `${-Number(code) * 1.37}s`,
+  } as CSSProperties
   return (
-    <svg viewBox="0 0 48 48" aria-hidden="true" data-avatar={code} className={cn("shrink-0 select-none", sizes[size], className)}>
-      <path d={face.shape} fill={face.color} stroke="#101725" strokeOpacity={code === "02" ? 0.22 : 0.08} />
-      <g transform={`translate(${face.x} ${face.y}) rotate(${face.angle})`} fill="#101423">
-        <rect x="-7.5" y="-6" width="5" height="12" rx="2.5" />
-        <rect x="2.5" y="-6" width="5" height="12" rx="2.5" />
-      </g>
-      {code === "02" && (
-        <g transform="translate(38 38)">
-          <circle r="9" fill="#ff920e" />
-          <path d="M0 -6Q1 -1 6 0Q1 1 0 6Q-1 1 -6 0Q-1 -1 0 -6" fill="white" />
+    <svg ref={trackAvatar} viewBox="0 0 48 48" aria-hidden="true" data-avatar={code} style={pose}
+      className={cn("shrink-0 overflow-visible select-none", sizes[size], className)}>
+      <g className="agent-float">
+        <g className="agent-body">
+          <path d={face.shape} fill={face.color} stroke="#101725" strokeOpacity={code === "02" ? 0.22 : 0.08} />
+          <g className="agent-eyes">
+            <g transform={`rotate(${face.angle})`} fill="#101423">
+              <g className="agent-blink">
+                <rect x="-7.5" y="-6" width="5" height="12" rx="2.5" />
+                <rect x="2.5" y="-6" width="5" height="12" rx="2.5" />
+              </g>
+            </g>
+          </g>
+          {code === "02" && (
+            <g transform="translate(38 38)">
+              <circle r="9" fill="#ff920e" />
+              <path d="M0 -6Q1 -1 6 0Q1 1 0 6Q-1 1 -6 0Q-1 -1 0 -6" fill="white" />
+            </g>
+          )}
         </g>
-      )}
+      </g>
     </svg>
   )
 }
@@ -100,7 +116,7 @@ export function AvatarPicker({ value, onChange, disabled }: {
             <input type="radio" className="peer sr-only" name={group} value={code} aria-label={faces[code].name}
               checked={value === code} onChange={() => onChange(code)} />
             <span className="flex aspect-square min-h-11 items-center justify-center rounded-xl border bg-muted/60 transition-colors group-hover:bg-accent peer-checked:border-signal peer-checked:bg-signal/10 peer-checked:ring-1 peer-checked:ring-signal peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring">
-              <AgentAvatar index={0} avatar={code} className="size-[74%] max-w-12 transition-transform group-hover:scale-105 motion-reduce:transition-none" />
+              <AgentAvatar index={0} avatar={code} className="size-[74%] max-w-12 motion-safe:transition-transform motion-safe:group-hover:scale-105" />
             </span>
             {value === code && (
               <span aria-hidden className="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full bg-signal text-signal-foreground">
