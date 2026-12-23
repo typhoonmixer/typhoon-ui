@@ -1,4 +1,4 @@
-import { Atom, CandlestickChart, CreditCard, Clock3, ShieldAlert, Award, TrendingUp, ArrowRight, ArrowUpRight, Check, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X as XIcon, CalendarDays, Gauge, Coins, Bot, LoaderCircle } from "lucide-react"
+import { Atom, Wallet, Blocks, CandlestickChart, CreditCard, Clock3, ShieldAlert, Award, TrendingUp, ArrowRight, ArrowUpRight, Check, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X as XIcon, CalendarDays, Gauge, Coins, Bot, LoaderCircle } from "lucide-react"
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { CipherTexture, Github, Linkedin, Logo, StormDial, XLogo } from "./visuals"
 import { CountUp, prefersReducedMotion, useInView, useScrollEffects } from "./motion"
@@ -82,29 +82,83 @@ function Nav() {
 
 /* ------------------------------------------------------------------ hero visual */
 type Attempt = { status: "allowed" | "blocked" | "approval"; what: string; amount: string; note: string; rule: number }
-type Example = { label: string; icon: typeof Bot; rules: [string, string][]; attempts: Attempt[] }
+type Guardrail = {
+  label: string
+  title: string
+  icon: typeof Bot
+  controls: string[]
+  rules: [string, string][]
+  attempts: Attempt[]
+}
 
-const EXAMPLES: Example[] = [
+// Keep the overview and demo in the same order as the app's Guardrails tabs.
+const GUARDRAILS: Guardrail[] = [
   {
-    label: "Trading",
-    icon: CandlestickChart,
-    rules: [["Allowed tokens", "ETH · STRK"], ["Max per position", "$250"], ["Auto-buy limit", "$50"]],
+    label: "Spending & wallets",
+    title: "Spending & wallets",
+    icon: Wallet,
+    controls: [
+      "Set a dollar budget per payment and per hour, day or week. Give individual tokens their own limits.",
+      "Choose trusted wallets, cap payments to each one and decide whether to allow public withdrawals.",
+      "Limit how many payments your agent can make per period and set an end date.",
+    ],
+    rules: [["Max per payment", "$50"], ["Daily budget", "$200"], ["Recipients", "My list only"]],
     attempts: [
-      { status: "allowed", what: "Bought ETH", amount: "$40", note: "Within the $50 automatic buy limit", rule: -1 },
-      { status: "blocked", what: "Buy STRK", amount: "$300", note: "Blocked by the $250 position limit", rule: 1 },
-      { status: "approval", what: "Buy STRK", amount: "$80", note: "Over $50. Waiting for your approval", rule: 2 },
-      { status: "allowed", what: "Bought STRK", amount: "$25", note: "Within the $50 automatic buy limit", rule: -1 },
+      { status: "allowed", what: "Paid for data", amount: "$12", note: "Paid a trusted wallet privately", rule: -1 },
+      { status: "blocked", what: "New wallet", amount: "$25", note: "Blocked. Wallet isn’t on your list", rule: 2 },
+      { status: "blocked", what: "API invoice", amount: "$75", note: "Blocked by the $50 payment limit", rule: 0 },
+      { status: "allowed", what: "Paid for API use", amount: "$8", note: "Paid a trusted wallet privately", rule: -1 },
     ],
   },
   {
-    label: "Real-world payments",
+    label: "Apps",
+    title: "DeFi apps",
+    icon: Blocks,
+    controls: [
+      "Your agent can use only the apps you enable.",
+      "Allow swaps on AVNU or Ekubo, staking on Endur or lending on Vesu.",
+      "Spending limits cap what goes into apps. Enabling trading restricts DeFi to swaps against USDC under your trading rules.",
+    ],
+    rules: [["Allowed apps", "Endur · Vesu"], ["Daily STRK limit", "100 STRK"], ["Daily USDC limit", "200 USDC"]],
+    attempts: [
+      { status: "allowed", what: "Staked on Endur", amount: "20 STRK", note: "Within your STRK limit", rule: -1 },
+      { status: "blocked", what: "Ekubo swap", amount: "10 USDC", note: "Blocked. Ekubo isn’t enabled", rule: 0 },
+      { status: "blocked", what: "Vesu loan", amount: "250 USDC", note: "Blocked by the daily USDC limit", rule: 2 },
+      { status: "allowed", what: "Lent on Vesu", amount: "50 USDC", note: "Within your USDC limit", rule: -1 },
+    ],
+  },
+  {
+    label: "Real-world",
+    title: "Real-world payments",
     icon: CreditCard,
+    controls: [
+      "Use USDC through Laso for one-time cards, gift cards and subscriptions.",
+      "Enable US bank transfers, debit card payouts, Venmo or PayPal. Some services require ID or charge fees.",
+      "Set a maximum per purchase for each service. Review every request or let smaller purchases go through automatically.",
+    ],
     rules: [["Service", "US prepaid card"], ["Max per purchase", "$100"], ["Auto-spend limit", "$25"]],
     attempts: [
       { status: "allowed", what: "Funded a card", amount: "$20", note: "Within the $25 automatic spend limit", rule: -1 },
       { status: "blocked", what: "Online order", amount: "$125", note: "Blocked by the $100 purchase limit", rule: 1 },
       { status: "approval", what: "Online order", amount: "$60", note: "Over $25. Waiting for your approval", rule: 2 },
       { status: "allowed", what: "Funded a card", amount: "$15", note: "Within the $25 automatic spend limit", rule: -1 },
+    ],
+  },
+  {
+    label: "Trading",
+    title: "Trading guardrails",
+    icon: CandlestickChart,
+    controls: [
+      "Choose which tokens your agent can buy and sell against USDC. Cap each position and total exposure.",
+      "Set daily loss limits, pauses after losing trades and rules for when to sell.",
+      "Approve every buy by default or set an automatic buy limit. You can also restrict the agent to trading only.",
+    ],
+    rules: [["Allowed tokens", "ETH · STRK"], ["Max per position", "$250"], ["Auto-buy limit", "$50"]],
+    attempts: [
+      { status: "allowed", what: "Bought ETH", amount: "$40", note: "Within the $50 automatic buy limit", rule: -1 },
+      { status: "blocked", what: "Buy STRK", amount: "$300", note: "Blocked by the $250 position limit", rule: 1 },
+      { status: "approval", what: "Buy STRK", amount: "$80", note: "Over $50. Waiting for your approval", rule: 2 },
+      { status: "allowed", what: "Bought STRK", amount: "$25", note: "Within the $50 automatic buy limit", rule: -1 },
     ],
   },
 ]
@@ -137,8 +191,8 @@ function Activity({ a, checking, fresh }: { a: Attempt; checking: boolean; fresh
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-3">
-          <span className="truncate text-[14px] font-medium text-cloud">{a.what}</span>
-          <span className={"text-[14px] font-semibold tabular-nums transition-colors " + (checking || !blocked ? "text-cloud" : "text-faint line-through")}>{a.amount}</span>
+          <span className="text-[14px] font-medium text-cloud">{a.what}</span>
+          <span className={"shrink-0 whitespace-nowrap text-[14px] font-semibold tabular-nums transition-colors " + (checking || !blocked ? "text-cloud" : "text-faint line-through")}>{a.amount}</span>
         </div>
         {checking ? (
           <p className="mt-1 flex items-center gap-2 text-[12.5px] text-faint">Checking your rules<span className="shimmer h-1.5 w-20 rounded-full bg-steel/10" aria-hidden="true" /></p>
@@ -150,7 +204,7 @@ function Activity({ a, checking, fresh }: { a: Attempt; checking: boolean; fresh
   )
 }
 
-function ExampleActivity({ rules, attempts }: Example) {
+function ExampleActivity({ rules, attempts }: Guardrail) {
   const [ref, inView] = useInView<HTMLDivElement>()
   const [feed, setFeed] = useState<FeedItem[]>([
     { key: "s0", idx: 0, checking: false, fresh: false },
@@ -208,18 +262,18 @@ function AgentConsole() {
       <div className="float-a absolute -inset-10 -z-10 rounded-[48px] bg-[radial-gradient(closest-side,var(--glow-steel),transparent)]" aria-hidden="true" />
       <figure className="panel min-w-0 rounded-[22px] p-5 sm:p-6" aria-label="Example: an agent's wallet in the Typhoon app">
         <div className="-mx-5 -mt-5 mb-5 flex items-center justify-between border-b border-line px-5 py-3 sm:-mx-6 sm:-mt-6 sm:px-6">
-          <span className="flex items-center gap-2 text-[13px] font-medium text-mist"><Logo className="size-5" />Typhoon · Agents</span>
+          <span className="flex items-center gap-2 text-[13px] font-medium text-mist"><Logo className="size-5" />Typhoon · Guardrails</span>
           <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-faint">Owner view</span>
         </div>
-        <div role="group" aria-label="Example activity" className="flex gap-1 rounded-xl bg-ink p-1">
-          {EXAMPLES.map(({ label, icon: Icon }, i) => (
+        <div role="group" aria-label="Guardrail examples" className="grid grid-cols-2 gap-1 rounded-xl bg-ink p-1">
+          {GUARDRAILS.map(({ label, icon: Icon }, i) => (
             <button key={label} type="button" aria-pressed={selected === i} onClick={() => setSelected(i)}
-              className={"flex flex-auto cursor-pointer items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-[13px] font-semibold transition sm:text-sm " + (selected === i ? "bg-deck text-cloud shadow-sm" : "text-mist hover:text-cloud")}>
+              className={"flex cursor-pointer items-center justify-center gap-2 rounded-lg px-1 py-2.5 text-xs font-semibold transition min-[410px]:text-[13px] sm:text-sm " + (selected === i ? "bg-deck text-cloud shadow-sm" : "text-mist hover:text-cloud")}>
               <Icon className="hidden size-4 shrink-0 sm:block" aria-hidden="true" />{label}
             </button>
           ))}
         </div>
-        <ExampleActivity key={selected} {...EXAMPLES[selected]} />
+        <ExampleActivity key={selected} {...GUARDRAILS[selected]} />
       </figure>
       <p className="mt-3 text-center text-[12px] text-faint">Example rules and activity. No funds move in this demo.</p>
     </div>
@@ -236,13 +290,13 @@ function Hero() {
       <Container className="relative grid items-center gap-14 pt-12 pb-16 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-16 lg:pt-16 lg:pb-16">
         <div>
           <p style={d(0)} className="enter inline-flex items-center gap-2 rounded-full border border-line bg-deck/70 shadow-sm px-3 py-1 text-[13px] text-mist">
-            <Sparkles className="size-3.5 text-signal" aria-hidden="true" /> Quantum-resistant private wallets for AI agents
+            <Sparkles className="size-3.5 text-signal" aria-hidden="true" /> Quantum-resistant STARK proofs on Starknet
           </p>
           <h1 style={d(1)} className="enter mt-6 text-[42px] leading-[1.03] font-semibold text-cloud sm:text-[58px] lg:text-[64px]">
-            Your AI agent trades and pays. <span className="block text-steel">You set the rules.</span>
+            A private wallet for your AI agent. <span className="block text-steel">You set the rules.</span>
           </h1>
           <p style={d(2)} className="enter mt-6 max-w-[560px] text-[18px] leading-relaxed text-mist sm:text-[19px]">
-            Set trading guardrails for token swaps and use USDC for <span className="whitespace-nowrap">real-world payments</span>, from online orders to bank transfers. You decide when your agent needs to ask first.
+            Choose how much your agent can spend, who it can pay and which DeFi apps it can use. Set rules for real-world payments and trading. Typhoon checks them before funds leave the vault.
           </p>
           <div style={d(3)} className="enter mt-8 flex flex-wrap items-center gap-x-2 gap-y-3">
             <PrimaryCta />
@@ -276,50 +330,24 @@ function Hero() {
 }
 
 function Guardrails() {
-  const features = [
-    {
-      icon: CandlestickChart,
-      title: "Trading guardrails",
-      description: "Your agent buys tokens with USDC and sells them back to USDC through swap apps you allow.",
-      controls: [
-        "Choose which tokens it can trade and cap the size of each position.",
-        "Limit total exposure and pause new buys after a losing streak.",
-        "Review every buy by default, or let smaller buys go through automatically.",
-      ],
-      detail: "Follow open positions and stop trading from the Trading page.",
-    },
-    {
-      icon: CreditCard,
-      title: "Real-world payments",
-      description: "Your agent uses USDC through Laso to pay online, cover subscriptions or send money to people.",
-      controls: [
-        "Enable one-time cards, gift cards or a reloadable card for subscriptions.",
-        "Allow US bank transfers, debit card payouts, Venmo or PayPal.",
-        "Set a purchase limit for each service and choose how much your agent can spend without asking.",
-      ],
-      detail: "Laso may charge fees or require identity verification for some services.",
-    },
-  ]
   return (
     <section id="guardrails" className="scroll-mt-16 border-y border-line bg-ink/40 py-20 sm:py-24">
       <Container>
-        <SectionHead eyebrow="Guardrails" title="Choose what your agent can do on its own." lede="Set separate rules for trades and purchases. When your approval is required, your agent sends you a link to review the request." />
+        <SectionHead eyebrow="Guardrails" title="Choose what your agent can do on its own." lede="Each agent has its own encrypted rules. Only your wallet can change them. A STARK proof checks every transaction against those rules before it goes through." />
         <div className="mt-10 grid gap-5 md:grid-cols-2">
-          {features.map(({ icon: Icon, title, description, controls, detail }, i) => (
-            <article key={title} data-reveal style={d(i)} className="panel spot flex flex-col rounded-3xl p-6 sm:p-8">
+          {GUARDRAILS.map(({ icon: Icon, title, controls }, i) => (
+            <article key={title} data-reveal style={d(i % 2)} className="panel spot rounded-3xl p-6 sm:p-7">
               <div className="flex items-center gap-3">
                 <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-steel/10 text-steel"><Icon className="size-6" aria-hidden="true" /></span>
                 <h3 className="text-xl font-semibold text-cloud sm:text-2xl">{title}</h3>
               </div>
-              <p className="mt-5 text-[17px] leading-relaxed text-mist">{description}</p>
-              <ul className="my-6 grid gap-4">
+              <ul className="mt-5 grid gap-3">
                 {controls.map((control) => (
-                  <li key={control} className="flex items-start gap-3 text-[15px] leading-relaxed text-cloud">
+                  <li key={control} className="flex items-start gap-3 text-[15px] leading-relaxed text-mist">
                     <Check className="mt-1 size-4 shrink-0 text-success" aria-hidden="true" />{control}
                   </li>
                 ))}
               </ul>
-              <p className="mt-auto border-t border-line pt-5 text-sm leading-relaxed text-mist">{detail}</p>
             </article>
           ))}
         </div>
@@ -332,7 +360,7 @@ function Guardrails() {
 function Problem() {
   const cards = [
     { icon: KeyRound, t: "Hallucination", d: "Hand an agent a wallet key today and it can spend everything in it. One hallucination can empty it.", f: "Typhoon: the agent can only spend what the owner's limits allow." },
-    { icon: ShieldAlert, t: "Prompt injection", d: "One hidden instruction in an email, website or post can trick an agent into sending money to an attacker.", f: "Typhoon: the agent can only pay wallets on the owner's list. Any other address is refused." },
+    { icon: ShieldAlert, t: "Prompt injection", d: "One hidden instruction in an email, website or post can trick an agent into sending money to an attacker.", f: "Turn on the wallet list to block transfers to unfamiliar addresses." },
     { icon: Eye, t: "Everything is public", d: "On a public blockchain every payment shows your balance, who you pay and how often. For a business, that is its strategy on display.", f: "Typhoon: amounts and recipients stay private." },
     { icon: Lock, t: "Rules you can't enforce", d: "Spending limits kept in an app or a prompt are suggestions. A compromised agent, or a bug, can step around them.", f: "Typhoon: the limits are built into every payment with quantum-resistant proofs, so nothing can get around them." },
   ]
@@ -418,7 +446,7 @@ function PaymentFlow() {
 function How() {
   const steps = [
     { n: "01", t: "Create an agent", d: "Connect your wallet and press Create. Your agent gets its own budget, kept apart from the rest of your money." },
-    { n: "02", t: "Set your guardrails", d: "Pick the tokens, apps and payment services your agent can use. Set trading limits, spending caps and approval thresholds." },
+    { n: "02", t: "Set your guardrails", d: "Set a budget, choose trusted wallets and enable the apps your agent needs. For purchases and trades, decide when it needs your approval." },
     { n: "03", t: "Tell the agent one sentence", d: null },
   ]
   return (
@@ -489,8 +517,8 @@ const DEFI_APPS: { id: string; name: string; kind: string; line: string; soon?: 
 
 function DeFi() {
   const guards = [
-    { icon: Gauge, t: "Inside your limits", d: "Trading guardrails govern swaps separately from payment limits." },
-    { icon: ShieldCheck, t: "Protected from prompt injection", d: "Your agent only uses the apps you allow and pays only wallets on your list." },
+    { icon: Gauge, t: "Inside your limits", d: "Spending limits cover funds sent into DeFi apps. When you enable trading, swaps follow your trading rules instead." },
+    { icon: ShieldCheck, t: "Protected from prompt injection", d: "Choose which apps your agent can use and restrict transfers to trusted wallets." },
     { icon: Atom, t: "Quantum-resistant and private", d: "Every payment is proven with quantum-resistant STARKs, and the public can't see what your agent did." },
   ]
   return (
@@ -572,7 +600,7 @@ function Compare() {
   const rows: [string, boolean | string, boolean | string, boolean | string][] = [
     ["Owner keeps custody of the funds", "Agent holds the key", "Provider holds it", true],
     ["Spending limits the agent can't bypass", false, "Enforced by the provider's servers", "Built into every payment"],
-    ["Protected from prompt injection", false, "Depends on the provider", "Pays only wallets on your list"],
+    ["Protected from prompt injection", false, "Depends on the provider", "Optional wallet allowlist"],
     ["Payments hidden from the public", false, false, true],
     ["Private DeFi: swap, lend and earn within your limits", false, false, true],
     ["Quantum-resistant payment proofs", false, false, true],
@@ -765,7 +793,7 @@ function FinalCta() {
         <p data-reveal style={d(2)} className="mx-auto mt-5 max-w-[560px] text-lg text-mist">Investors and partners: book 30 minutes with the founder.</p>
         <ul className="mx-auto mt-10 grid max-w-[880px] gap-3 text-left sm:grid-cols-3">
           {[
-            ["Live demo", "See trading guardrails and purchase approvals in action."],
+            ["Live demo", "See a private transfer, a blocked swap and a purchase approval."],
             ["Under the hood", "How quantum-resistant proofs enforce the rules and keep funds safe."],
             ["What's next", "Expansion to EVM chains and new payment partners."],
           ].map(([k, v], i) => (
