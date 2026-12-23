@@ -1,4 +1,4 @@
-import { Atom, ShieldAlert, Award, TrendingUp, ArrowRight, ArrowUpRight, Check, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X as XIcon, CalendarDays, Gauge, Coins, Bot, LoaderCircle } from "lucide-react"
+import { Atom, CandlestickChart, CreditCard, Clock3, ShieldAlert, Award, TrendingUp, ArrowRight, ArrowUpRight, Check, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X as XIcon, CalendarDays, Gauge, Coins, Bot, LoaderCircle } from "lucide-react"
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { CipherTexture, Github, Linkedin, Logo, StormDial, XLogo } from "./visuals"
 import { CountUp, prefersReducedMotion, useInView, useScrollEffects } from "./motion"
@@ -62,9 +62,9 @@ function Nav() {
           <Logo className="size-7" />
           Typhoon
         </a>
-        <nav aria-label="Sections" className="hidden items-center gap-7 text-sm text-mist lg:flex">
-          {[["#how", "How it works"], ["#defi", "DeFi"], ["#why-now", "Why now"], ["#security", "Security"], ["#business", "Business"], ["#team", "Team"]].map(([href, label]) => (
-            <a key={href} href={href} className="relative py-1 transition-colors hover:text-cloud after:absolute after:inset-x-0 after:-bottom-0.5 after:h-px after:origin-left after:scale-x-0 after:bg-signal after:transition-transform after:duration-300 hover:after:scale-x-100">{label}</a>
+        <nav aria-label="Sections" className="hidden items-center gap-5 text-sm text-mist lg:flex xl:gap-7">
+          {[["#guardrails", "Guardrails"], ["#how", "How it works"], ["#defi", "DeFi"], ["#why-now", "Why now"], ["#security", "Security"], ["#business", "Business"], ["#team", "Team"]].map(([href, label]) => (
+            <a key={href} href={href} data-secondary={href === "#why-now" ? "" : undefined} className="relative whitespace-nowrap max-xl:data-[secondary]:hidden py-1 transition-colors hover:text-cloud after:absolute after:inset-x-0 after:-bottom-0.5 after:h-px after:origin-left after:scale-x-0 after:bg-signal after:transition-transform after:duration-300 hover:after:scale-x-100">{label}</a>
           ))}
         </nav>
         <div className="flex items-center gap-2">
@@ -81,19 +81,32 @@ function Nav() {
 }
 
 /* ------------------------------------------------------------------ hero visual */
-const RULES: [string, string][] = [
-  ["Max per payment", "$50"],
-  ["Max per day, all tokens", "$200"],
-  ["Tokens it may use", "USDC · STRK"],
-  ["Wallets it may pay", "Only your list"],
-]
+type Attempt = { status: "allowed" | "blocked" | "approval"; what: string; amount: string; note: string; rule: number }
+type Example = { label: string; icon: typeof Bot; rules: [string, string][]; attempts: Attempt[] }
 
-type Attempt = { ok: boolean; what: string; amount: string; note: string; rule: number }
-const ATTEMPTS: Attempt[] = [
-  { ok: true, what: "Paid an API provider", amount: "$12.00", note: "Within your rules, proven quantum-resistant, paid privately", rule: -1 },
-  { ok: false, what: "Tried to send to a new wallet", amount: "$480.00", note: "Refused: over the $50 per-payment limit", rule: 0 },
-  { ok: false, what: "Tried to pay a wallet not on your list", amount: "$25.00", note: "Refused: that wallet isn't on your list", rule: 3 },
-  { ok: true, what: "Paid for market data", amount: "$8.40", note: "Within your rules, proven quantum-resistant, paid privately", rule: -1 },
+const EXAMPLES: Example[] = [
+  {
+    label: "Trading",
+    icon: CandlestickChart,
+    rules: [["Allowed tokens", "ETH · STRK"], ["Max per position", "$250"], ["Auto-buy limit", "$50"]],
+    attempts: [
+      { status: "allowed", what: "Bought ETH", amount: "$40", note: "Within the $50 automatic buy limit", rule: -1 },
+      { status: "blocked", what: "Buy STRK", amount: "$300", note: "Blocked by the $250 position limit", rule: 1 },
+      { status: "approval", what: "Buy STRK", amount: "$80", note: "Over $50. Waiting for your approval", rule: 2 },
+      { status: "allowed", what: "Bought STRK", amount: "$25", note: "Within the $50 automatic buy limit", rule: -1 },
+    ],
+  },
+  {
+    label: "Real-world payments",
+    icon: CreditCard,
+    rules: [["Service", "US prepaid card"], ["Max per purchase", "$100"], ["Auto-spend limit", "$25"]],
+    attempts: [
+      { status: "allowed", what: "Funded a card", amount: "$20", note: "Within the $25 automatic spend limit", rule: -1 },
+      { status: "blocked", what: "Online order", amount: "$125", note: "Blocked by the $100 purchase limit", rule: 1 },
+      { status: "approval", what: "Online order", amount: "$60", note: "Over $25. Waiting for your approval", rule: 2 },
+      { status: "allowed", what: "Funded a card", amount: "$15", note: "Within the $25 automatic spend limit", rule: -1 },
+    ],
+  },
 ]
 /* The feed shows the newest two attempts. This order brings it back to its starting state ([0, 1]) every loop. */
 const CYCLE = [2, 3, 1, 0]
@@ -104,38 +117,40 @@ function Rule({ label, value, scan, flagged, delay }: { label: string; value: st
     <div className={"relative flex items-center justify-between gap-4 overflow-hidden rounded-xl border px-4 py-3 transition-colors duration-300 " + (flagged ? "border-signal/45 bg-signal/[0.07]" : "border-line bg-ink/40")}>
       {scan && <span key={scan} className="row-flash pointer-events-none absolute inset-0" style={{ animationDelay: delay * 120 + "ms" }} aria-hidden="true" />}
       <span className="relative text-[13px] text-mist">{label}</span>
-      <span className={"relative text-[14px] font-semibold tabular-nums transition-colors " + (flagged ? "text-signal" : "text-cloud")}>{value}</span>
+      <span className={"relative shrink-0 text-right text-[14px] font-semibold tabular-nums transition-colors " + (flagged ? "text-signal" : "text-cloud")}>{value}</span>
     </div>
   )
 }
 
-function Payment({ a, checking, fresh }: { a: Attempt; checking: boolean; fresh: boolean }) {
-  const ok = a.ok
+function Activity({ a, checking, fresh }: { a: Attempt; checking: boolean; fresh: boolean }) {
+  const blocked = a.status === "blocked"
+  const Icon = blocked ? XIcon : a.status === "approval" ? Clock3 : Check
+  const tone = blocked ? "text-signal" : a.status === "approval" ? "text-steel" : "text-success"
   return (
     <div className={"flex min-h-[66px] items-start gap-3 rounded-xl border border-line bg-ink/40 px-4 py-3 " + (fresh ? "feed-in" : "")}>
       {checking ? (
         <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-steel/12 text-steel"><LoaderCircle className="spin size-3.5" aria-hidden="true" /></span>
       ) : (
-        <span className={"mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full " + (ok ? "bg-success/15 text-success" : "bg-signal/15 text-signal") + (fresh ? " pop" : "")}>
-          {ok ? <Check className="size-3.5" aria-hidden="true" /> : <XIcon className="size-3.5" aria-hidden="true" />}
+        <span className={"mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-current/10 " + tone + (fresh ? " pop" : "")}>
+          <Icon className="size-3.5" aria-hidden="true" />
         </span>
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-3">
           <span className="truncate text-[14px] font-medium text-cloud">{a.what}</span>
-          <span className={"text-[14px] font-semibold tabular-nums transition-colors " + (checking || ok ? "text-cloud" : "text-faint line-through")}>{a.amount}</span>
+          <span className={"text-[14px] font-semibold tabular-nums transition-colors " + (checking || !blocked ? "text-cloud" : "text-faint line-through")}>{a.amount}</span>
         </div>
         {checking ? (
           <p className="mt-1 flex items-center gap-2 text-[12.5px] text-faint">Checking your rules<span className="shimmer h-1.5 w-20 rounded-full bg-steel/10" aria-hidden="true" /></p>
         ) : (
-          <p className={"mt-0.5 text-[12.5px] " + (ok ? "text-success" : "text-signal") + (fresh ? " fade-in" : "")}>{a.note}</p>
+          <p className={"mt-0.5 text-[12.5px] " + tone + (fresh ? " fade-in" : "")}>{a.note}</p>
         )}
       </div>
     </div>
   )
 }
 
-function AgentConsole() {
+function ExampleActivity({ rules, attempts }: Example) {
   const [ref, inView] = useInView<HTMLDivElement>()
   const [feed, setFeed] = useState<FeedItem[]>([
     { key: "s0", idx: 0, checking: false, fresh: false },
@@ -152,57 +167,61 @@ function AgentConsole() {
     const timers = [
       window.setTimeout(() => {
         setFlag(-1)
-        setFeed((f) => [{ key, idx, checking: true, fresh: true }, ...f].slice(0, 2))
+        setFeed((f) => [{ key, idx, checking: true, fresh: true }, ...f.filter((item) => item.key !== key)].slice(0, 2))
       }, step === 0 ? 2200 : 2600),
     ]
     timers.push(window.setTimeout(() => {
       setFeed((f) => f.map((it) => (it.key === key ? { ...it, checking: false } : it)))
-      setFlag(ATTEMPTS[idx].rule)
-      if (ATTEMPTS[idx].ok) setPulse((p) => p + 1)
+      setFlag(attempts[idx].rule)
+      if (attempts[idx].status === "allowed") setPulse((p) => p + 1)
     }, (step === 0 ? 2200 : 2600) + 1500))
     timers.push(window.setTimeout(() => setStep((s) => s + 1), (step === 0 ? 2200 : 2600) + 1500 + 1700))
     return () => timers.forEach((t) => window.clearTimeout(t))
-  }, [inView, step])
+  }, [inView, step, attempts])
 
   const checkingKey = feed.find((f) => f.checking)?.key ?? null
 
   return (
-    <div ref={ref} className="enter relative min-w-0" style={d(3)}>
+    <div ref={ref}>
+      <p className="mt-6 mb-2 text-[12px] font-medium tracking-wide text-faint uppercase">Rules you set</p>
+      <div className="grid gap-2">
+        {rules.map(([label, value], i) => <Rule key={label} label={label} value={value} scan={checkingKey} flagged={flag === i} delay={i} />)}
+      </div>
+
+      <p className="mt-6 mb-2 text-[12px] font-medium tracking-wide text-faint uppercase">What the agent tried</p>
+      <div className="grid gap-2" aria-live="off">
+        {feed.map((it) => <Activity key={it.key} a={attempts[it.idx]} checking={it.checking} fresh={it.fresh} />)}
+      </div>
+
+      <div className="mt-6 rounded-xl border border-dashed border-line-strong p-4">
+        <p className="mb-2 flex items-center gap-1.5 text-[12px] font-medium text-faint"><EyeOff className="size-3.5" aria-hidden="true" /> Your encrypted guardrails</p>
+        <CipherTexture rows={3} seed={11} live pulse={pulse} />
+      </div>
+    </div>
+  )
+}
+
+function AgentConsole() {
+  const [selected, setSelected] = useState(0)
+  return (
+    <div className="enter relative min-w-0" style={d(3)}>
       <div className="float-a absolute -inset-10 -z-10 rounded-[48px] bg-[radial-gradient(closest-side,var(--glow-steel),transparent)]" aria-hidden="true" />
       <figure className="panel min-w-0 rounded-[22px] p-5 sm:p-6" aria-label="Example: an agent's wallet in the Typhoon app">
         <div className="-mx-5 -mt-5 mb-5 flex items-center justify-between border-b border-line px-5 py-3 sm:-mx-6 sm:-mt-6 sm:px-6">
           <span className="flex items-center gap-2 text-[13px] font-medium text-mist"><Logo className="size-5" />Typhoon · Agents</span>
           <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-faint">Owner view</span>
         </div>
-        <div className="flex items-center gap-4">
-          <StormDial className="size-[76px]">
-            <Bot className="size-5 text-cloud" aria-hidden="true" />
-          </StormDial>
-          <div>
-            <p className="text-[12px] font-medium tracking-wide text-faint uppercase">Example agent</p>
-            <p className="text-lg font-semibold text-cloud">Research Assistant</p>
-            <p className="mt-0.5 flex items-center gap-1.5 text-[13px] text-success">
-              <span className="animate-pulse-dot size-1.5 rounded-full bg-success" aria-hidden="true" /> Can pay, within your rules
-            </p>
-          </div>
+        <div role="group" aria-label="Example activity" className="flex gap-1 rounded-xl bg-ink p-1">
+          {EXAMPLES.map(({ label, icon: Icon }, i) => (
+            <button key={label} type="button" aria-pressed={selected === i} onClick={() => setSelected(i)}
+              className={"flex flex-auto cursor-pointer items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-[13px] font-semibold transition sm:text-sm " + (selected === i ? "bg-deck text-cloud shadow-sm" : "text-mist hover:text-cloud")}>
+              <Icon className="hidden size-4 shrink-0 sm:block" aria-hidden="true" />{label}
+            </button>
+          ))}
         </div>
-
-        <p className="mt-6 mb-2 text-[12px] font-medium tracking-wide text-faint uppercase">Rules you set</p>
-        <div className="grid gap-2">
-          {RULES.map(([label, value], i) => <Rule key={label} label={label} value={value} scan={checkingKey} flagged={flag === i} delay={i} />)}
-        </div>
-
-        <p className="mt-6 mb-2 text-[12px] font-medium tracking-wide text-faint uppercase">What the agent tried</p>
-        <div className="grid gap-2" aria-live="off">
-          {feed.map((it) => <Payment key={it.key} a={ATTEMPTS[it.idx]} checking={it.checking} fresh={it.fresh} />)}
-        </div>
-
-        <div className="mt-6 rounded-xl border border-dashed border-line-strong p-4">
-          <p className="mb-2 flex items-center gap-1.5 text-[12px] font-medium text-faint"><EyeOff className="size-3.5" aria-hidden="true" /> What the public sees</p>
-          <CipherTexture rows={3} seed={11} live pulse={pulse} />
-        </div>
+        <ExampleActivity key={selected} {...EXAMPLES[selected]} />
       </figure>
-      <p className="mt-3 text-center text-[12px] text-faint">Illustration of the app. Names and amounts are examples.</p>
+      <p className="mt-3 text-center text-[12px] text-faint">Example rules and activity. No funds move in this demo.</p>
     </div>
   )
 }
@@ -220,16 +239,16 @@ function Hero() {
             <Sparkles className="size-3.5 text-signal" aria-hidden="true" /> Quantum-resistant private wallets for AI agents
           </p>
           <h1 style={d(1)} className="enter mt-6 text-[42px] leading-[1.03] font-semibold text-cloud sm:text-[58px] lg:text-[64px]">
-            Unlocking agentic finance. <span className="block text-steel">AI agents spend privately, and only within your rules.</span>
+            Your AI agent trades and pays. <span className="block text-steel">You set the rules.</span>
           </h1>
           <p style={d(2)} className="enter mt-6 max-w-[560px] text-[18px] leading-relaxed text-mist sm:text-[19px]">
-            Typhoon gives AI agents their own wallets to pay and to use DeFi apps. You set the limits. Every payment is checked against them with quantum-resistant STARK proofs before any money moves, and no one outside can see who paid whom.
+            Set trading guardrails for token swaps and use USDC for <span className="whitespace-nowrap">real-world payments</span>, from online orders to bank transfers. You decide when your agent needs to ask first.
           </p>
           <div style={d(3)} className="enter mt-8 flex flex-wrap items-center gap-x-2 gap-y-3">
             <PrimaryCta />
             <LaunchApp />
-            <a href="#how" className="group inline-flex h-12 items-center gap-1.5 rounded-full px-2 text-[15px] font-semibold text-cloud transition hover:text-steel">
-              See how it works
+            <a href="#guardrails" className="group inline-flex h-12 items-center gap-1.5 rounded-full px-2 text-[15px] font-semibold text-cloud transition hover:text-steel">
+              Explore guardrails
               <ArrowRight className="size-4 rotate-90 transition group-hover:translate-y-0.5" aria-hidden="true" />
             </a>
           </div>
@@ -251,6 +270,59 @@ function Hero() {
           </ul>
         </div>
         <AgentConsole />
+      </Container>
+    </section>
+  )
+}
+
+function Guardrails() {
+  const features = [
+    {
+      icon: CandlestickChart,
+      title: "Trading guardrails",
+      description: "Your agent buys tokens with USDC and sells them back to USDC through swap apps you allow.",
+      controls: [
+        "Choose which tokens it can trade and cap the size of each position.",
+        "Limit total exposure and pause new buys after a losing streak.",
+        "Review every buy by default, or let smaller buys go through automatically.",
+      ],
+      detail: "Follow open positions and stop trading from the Trading page.",
+    },
+    {
+      icon: CreditCard,
+      title: "Real-world payments",
+      description: "Your agent uses USDC through Laso to pay online, cover subscriptions or send money to people.",
+      controls: [
+        "Enable one-time cards, gift cards or a reloadable card for subscriptions.",
+        "Allow US bank transfers, debit card payouts, Venmo or PayPal.",
+        "Set a purchase limit for each service and choose how much your agent can spend without asking.",
+      ],
+      detail: "Laso may charge fees or require identity verification for some services.",
+    },
+  ]
+  return (
+    <section id="guardrails" className="scroll-mt-16 border-y border-line bg-ink/40 py-20 sm:py-24">
+      <Container>
+        <SectionHead eyebrow="Guardrails" title="Choose what your agent can do on its own." lede="Set separate rules for trades and purchases. When your approval is required, your agent sends you a link to review the request." />
+        <div className="mt-10 grid gap-5 md:grid-cols-2">
+          {features.map(({ icon: Icon, title, description, controls, detail }, i) => (
+            <article key={title} data-reveal style={d(i)} className="panel spot flex flex-col rounded-3xl p-6 sm:p-8">
+              <div className="flex items-center gap-3">
+                <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-steel/10 text-steel"><Icon className="size-6" aria-hidden="true" /></span>
+                <h3 className="text-xl font-semibold text-cloud sm:text-2xl">{title}</h3>
+              </div>
+              <p className="mt-5 text-[17px] leading-relaxed text-mist">{description}</p>
+              <ul className="my-6 grid gap-4">
+                {controls.map((control) => (
+                  <li key={control} className="flex items-start gap-3 text-[15px] leading-relaxed text-cloud">
+                    <Check className="mt-1 size-4 shrink-0 text-success" aria-hidden="true" />{control}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-auto border-t border-line pt-5 text-sm leading-relaxed text-mist">{detail}</p>
+            </article>
+          ))}
+        </div>
       </Container>
     </section>
   )
@@ -346,13 +418,13 @@ function PaymentFlow() {
 function How() {
   const steps = [
     { n: "01", t: "Create an agent", d: "Connect your wallet and press Create. Your agent gets its own budget, kept apart from the rest of your money." },
-    { n: "02", t: "Set rules in dollars", d: "How much per payment, per day or per week, which tokens and DeFi apps it may use, and which wallets it may pay. Every token counts toward your limits at its live dollar value." },
+    { n: "02", t: "Set your guardrails", d: "Pick the tokens, apps and payment services your agent can use. Set trading limits, spending caps and approval thresholds." },
     { n: "03", t: "Tell the agent one sentence", d: null },
   ]
   return (
     <section id="how" className="scroll-mt-16 border-t border-line bg-ink/40 py-20 sm:py-28">
       <Container>
-        <SectionHead eyebrow="How it works" title="Your agent pays on its own. Only within your rules." lede="Every payment it makes is checked against the limits you set, and stays private." />
+        <SectionHead eyebrow="How it works" title="Give your agent a private wallet." lede="Typhoon checks your rules with a STARK proof before your agent can move funds from the vault." />
         <ol className="mt-14 grid gap-4 lg:grid-cols-3">
           {steps.map((s, i) => (
             <li key={s.n} data-reveal style={d(i)} className="panel lift spot flex flex-col rounded-2xl p-7">
@@ -376,8 +448,8 @@ function How() {
         <div data-reveal className="panel mt-6 rounded-3xl p-7 sm:p-10">
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
             <div className="max-w-[560px]">
-              <h3 className="text-2xl font-semibold text-cloud sm:text-[28px]">Then the agent pays on its own, every payment checked</h3>
-              <p className="mt-3 text-[16px] leading-relaxed text-mist">No human approval needed, and no way around the rules. Here is what happens each time.</p>
+              <h3 className="text-2xl font-semibold text-cloud sm:text-[28px]">How a private wallet payment works</h3>
+              <p className="mt-3 text-[16px] leading-relaxed text-mist">For a wallet transfer, Typhoon checks the recipient and spending limits you set.</p>
             </div>
             <p className="text-[13px] text-faint">A payment goes through in full or not at all</p>
           </div>
@@ -388,7 +460,7 @@ function How() {
           <div>
             <p className="text-[13px] font-semibold tracking-[0.14em] text-signal uppercase">Private by default</p>
             <p className="mt-4 text-[22px] leading-snug font-medium text-cloud sm:text-[26px]">
-              A quantum-resistant STARK proof confirms every payment follows your rules without revealing the amount, who gets paid, or the rules themselves.
+              A quantum-resistant STARK proof confirms a private transfer follows your rules without revealing the amount, who gets paid, or the rules themselves.
             </p>
             <p className="mt-4 text-[16px] leading-relaxed text-mist">Your rules are stored encrypted. Only you and your agent can read them.</p>
           </div>
@@ -417,7 +489,7 @@ const DEFI_APPS: { id: string; name: string; kind: string; line: string; soon?: 
 
 function DeFi() {
   const guards = [
-    { icon: Gauge, t: "Inside your limits", d: "Every DeFi move counts toward the limits you set, like any payment." },
+    { icon: Gauge, t: "Inside your limits", d: "Trading guardrails govern swaps separately from payment limits." },
     { icon: ShieldCheck, t: "Protected from prompt injection", d: "Your agent only uses the apps you allow and pays only wallets on your list." },
     { icon: Atom, t: "Quantum-resistant and private", d: "Every payment is proven with quantum-resistant STARKs, and the public can't see what your agent did." },
   ]
@@ -425,7 +497,7 @@ function DeFi() {
     <section id="defi" className="relative scroll-mt-16 overflow-hidden border-t border-line py-20 sm:py-28">
       <div className="pointer-events-none absolute top-[-20%] left-1/2 h-[560px] w-[900px] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,var(--glow-steel-soft),transparent)]" aria-hidden="true" />
       <Container className="relative">
-        <SectionHead eyebrow="DeFi for agents" title="Your agent puts money to work in DeFi. Only inside your rules." lede="Swap, lend and stake privately on 4 DeFi apps today, with borrowing, yield vaults, options and prediction markets coming soon. Every move counts toward your limits, like any payment." />
+        <SectionHead eyebrow="DeFi for agents" title="Your agent puts money to work in DeFi. Only inside your rules." lede="Swap, lend and stake privately on 4 DeFi apps today, with borrowing, yield vaults, options and prediction markets coming soon. With trading enabled, your agent can only use DeFi apps for swaps against USDC." />
         <ul aria-label="DeFi apps your agent can use" className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {DEFI_APPS.map((a, i) => (
             <li key={a.id} data-reveal style={d(i % 3)} className="panel lift spot group flex flex-col gap-4 rounded-2xl p-6 sm:max-lg:last:col-span-2">
@@ -622,9 +694,9 @@ function Traction() {
     { y: "2025", t: "Audited by CODESPECT", d: "The payment protocol is audited before launch." },
     { y: "2025", t: "Live on mainnet", d: "Earning revenue from day one." },
     { y: "Feb 2026", t: "Private wallets for AI agents", d: "Version 1: agents pay privately, on their own." },
-    { y: "Dec 2026", t: "Version 2 launches", d: "Spending limits agents can't break, and quantum-resistant security." },
+    { y: "Dec 2026", t: "Version 2 launches", d: "Trading guardrails and real-world payments join private wallet transfers." },
     { y: "In progress", t: "EVM chains", d: "Bringing private agent wallets to EVM chains.", next: true },
-    { y: "Next", t: "Crypto neobanks", d: "Partnering with crypto neobanks so agents can pay real-world bills, buy things and run a business's finances.", next: true },
+    { y: "Next", t: "Crypto neobanks", d: "Expanding payment options through crypto neobank partnerships.", next: true },
   ]
   return (
     <section className="border-t border-line py-20 sm:py-28">
@@ -693,9 +765,9 @@ function FinalCta() {
         <p data-reveal style={d(2)} className="mx-auto mt-5 max-w-[560px] text-lg text-mist">Investors and partners: book 30 minutes with the founder.</p>
         <ul className="mx-auto mt-10 grid max-w-[880px] gap-3 text-left sm:grid-cols-3">
           {[
-            ["Live demo", "An agent paying, and being refused, live."],
+            ["Live demo", "See trading guardrails and purchase approvals in action."],
             ["Under the hood", "How quantum-resistant proofs enforce the rules and keep funds safe."],
-            ["What's next", "The version 2 rollout, the expansion to EVM chains, then crypto neobank partnerships so agents can spend real-world money."],
+            ["What's next", "Expansion to EVM chains and new payment partners."],
           ].map(([k, v], i) => (
             <li key={k} data-reveal style={d(i + 3)} className="lift rounded-2xl border border-line bg-deck/60 p-5 backdrop-blur hover:border-line-strong">
               <p className="flex items-center gap-2 text-[15px] font-semibold text-cloud"><Check className="size-4 text-success" aria-hidden="true" />{k}</p>
@@ -741,6 +813,7 @@ export default function App() {
       <Nav />
       <main id="main">
         <Hero />
+        <Guardrails />
         <Problem />
         <Statement />
         <How />
