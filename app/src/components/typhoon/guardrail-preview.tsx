@@ -1,8 +1,8 @@
-import { BlocksIcon, CandlestickChartIcon, CircleDollarSignIcon, ShoppingBagIcon } from "lucide-react"
+import { CalendarDaysIcon, WalletIcon, ArrowUpRightIcon, BlocksIcon, CandlestickChartIcon, CircleDollarSignIcon, ShoppingBagIcon } from "lucide-react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 
-const examples = [
+const starknetExamples = [
   {
     id: "general", label: "Spending & wallets", icon: CircleDollarSignIcon,
     rule: "Spend up to $50 per payment, only to trusted wallets.",
@@ -37,7 +37,31 @@ const examples = [
   },
 ] as const
 
-export function GuardrailPreview() {
+const bnbExamples = [
+  {
+    id: "general", label: "Per transfer", icon: CircleDollarSignIcon,
+    rule: "Allow payments up to 0.001 WBNB each.",
+    rows: [["Market data", "0.0005 WBNB", "Allowed", "Within the limit"], ["Compute time", "0.002 WBNB", "Blocked", "Above the limit"]],
+  },
+  {
+    id: "daily", label: "Window limit", icon: CalendarDaysIcon,
+    rule: "Limit spending to 0.005 WBNB every 86,400 blocks. This window, 0.001 WBNB remains.",
+    rows: [["First payment", "0.001 WBNB", "Allowed", "Uses the remaining budget"], ["Next payment", "0.001 WBNB", "Blocked", "Window limit reached"]],
+  },
+  {
+    id: "wallets", label: "Recipients", icon: WalletIcon,
+    rule: "Send payments only to an address you choose.",
+    rows: [["Trusted wallet", "0.001 WBNB", "Allowed", "Matches the saved address"], ["New wallet", "0.001 WBNB", "Blocked", "Different address"]],
+  },
+  {
+    id: "withdraw", label: "Withdrawals", icon: ArrowUpRightIcon,
+    rule: "Agents can send private transfers only. Public withdrawals are coming soon.",
+    rows: [["Private payment", "0.001 WBNB", "Allowed", "Within your limits"], ["Withdrawal", "0.001 WBNB", "Blocked", "Withdrawals disabled"]],
+  },
+] as const
+
+export function GuardrailPreview({bnb = false}: {bnb?: boolean}) {
+  const examples = bnb ? bnbExamples : starknetExamples
   return (
     <section className="surface min-w-0 p-5 sm:p-6" aria-labelledby="preview-title">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">

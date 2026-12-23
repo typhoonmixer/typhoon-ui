@@ -176,16 +176,25 @@ function WalletMenu() {
 export function SiteHeader({ page }: { page: Page }) {
   const t = useTyphoon()
   const otherChain = t.connected && t.settings.chainId !== "SN_MAIN" ? networkName(t.settings.chainId) : undefined
+  return <DashboardHeader breadcrumbs={<Breadcrumbs page={page} />} wallet={<WalletMenu />}
+    network={<NetworkMenu otherChain={otherChain} onMainnet={() => void t.switchToMainnet()}
+      dirty={t.session.draftDirty} locked={t.switching || Object.values(t.busy).some(Boolean)} />} />
+}
+
+export function DashboardHeader({breadcrumbs,network,wallet}: {
+  breadcrumbs: React.ReactNode
+  network: React.ReactNode
+  wallet: React.ReactNode
+}) {
   return (
     <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-background/70 sm:gap-3 sm:px-4 lg:px-6">
       <SidebarTrigger className="-ml-0.5 shrink-0" />
       <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
-      <Breadcrumbs page={page} />
+      {breadcrumbs}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        <NetworkMenu otherChain={otherChain} onMainnet={() => void t.switchToMainnet()}
-          dirty={t.session.draftDirty} locked={t.switching || Object.values(t.busy).some(Boolean)} />
+        {network}
         <ThemeToggle />
-        <WalletMenu />
+        {wallet}
       </div>
     </header>
   )

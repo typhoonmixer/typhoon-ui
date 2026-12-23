@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils"
 
 export const NAV: {
   page: Page
+  comingSoon?: boolean
   title: string
   icon: LucideIcon
   /** console: about all agents; agent: about the selected one; developers: for the agent itself. */
@@ -70,15 +71,16 @@ function NavGroup({
   label,
   items,
   current,
+  count,
+  needsRules,
 }: {
   label?: React.ReactNode
+  count?: number
+  needsRules?: boolean
   items: typeof NAV
   current: Page
 }) {
-  const t = useTyphoon()
   const { setOpenMobile } = useSidebar()
-  const count = t.connected ? t.session.vaults?.length : undefined
-  const needsRules = t.connected && t.session.vault !== undefined && !t.session.version
   return (
     <SidebarGroup className="py-1.5">
       {label && (
@@ -87,6 +89,14 @@ function NavGroup({
       <SidebarGroupContent>
         <SidebarMenu className="gap-1">
           {items.map((item) => {
+            if (item.comingSoon) return (
+              <SidebarMenuItem key={item.page}>
+                <SidebarMenuButton disabled tooltip={item.title + " · Coming soon"} className="h-12 gap-3 px-3 disabled:opacity-70">
+                  <item.icon aria-hidden />
+                  <span className="flex flex-col text-left"><span>{item.title}</span><span className="text-xs text-muted-foreground">Coming soon</span></span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )
             const active = current === item.page || (item.page === "agents" && current === "vault")
             return (
               <SidebarMenuItem key={item.page}>
@@ -169,6 +179,20 @@ function NetworkLine() {
 }
 
 export function AppSidebar({ current }: { current: Page }) {
+  const t = useTyphoon()
+  return <DashboardSidebar current={current} items={NAV} agent={<AgentGroupLabel />} network={<NetworkLine />}
+    count={t.connected ? t.session.vaults?.length : undefined}
+    needsRules={t.connected && t.session.vault !== undefined && !t.session.version} />
+}
+
+export function DashboardSidebar({current,items,agent,network,count,needsRules}: {
+  current: Page
+  items: typeof NAV
+  agent: React.ReactNode
+  network: React.ReactNode
+  count?: number
+  needsRules?: boolean
+}) {
   const { setOpenMobile } = useSidebar()
   return (
     <Sidebar collapsible="icon" variant="sidebar" aria-label="Sidebar">
@@ -184,16 +208,16 @@ export function AppSidebar({ current }: { current: Page }) {
         </a>
       </SidebarHeader>
       <SidebarContent className="gap-3 px-1 pt-3 group-data-[collapsible=icon]:px-0" role="navigation" aria-label="Main">
-        <NavGroup items={NAV.filter((n) => n.group === "console")} current={current} />
+        <NavGroup count={count} items={items.filter((n) => n.group === "console")} current={current} />
         <NavGroup
-          label={<AgentGroupLabel />}
-          items={NAV.filter((n) => n.group === "agent")}
+          label={agent} needsRules={needsRules}
+          items={items.filter((n) => n.group === "agent")}
           current={current}
         />
-        <NavGroup label="Setup" items={NAV.filter((n) => n.group === "developers")} current={current} />
+        <NavGroup label="Setup" items={items.filter((n) => n.group === "developers")} current={current} />
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border py-3">
-        <NetworkLine />
+        {network}
       </SidebarFooter>
     </Sidebar>
   )

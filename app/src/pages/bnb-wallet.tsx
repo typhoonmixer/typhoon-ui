@@ -1,319 +1,481 @@
-import { useEffect, useState } from "react"
-import {
-  BrowserProvider,
-  Contract,
-  formatEther,
-  getAddress,
-  parseEther,
-  type Eip1193Provider,
-} from "ethers"
 import {
   ArrowUpRightIcon,
+  CoinsIcon,
+  CopyIcon,
   DownloadIcon,
+  LogOutIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
   ShieldCheckIcon,
   WalletIcon,
 } from "lucide-react"
+import { Dashboard } from "@/App"
+import { DashboardSidebar, NAV, PAGE_TITLES } from "@/components/app-sidebar"
+import { DashboardHeader } from "@/components/site-header"
 import { NetworkMenu } from "@/components/network-menu"
-import { AgentAvatar } from "@/components/typhoon/agent-avatar"
-import { Logo } from "@/components/typhoon/storm"
+import { AgentAvatar, AvatarPicker } from "@/components/typhoon/agent-avatar"
+import { PageHeader, Section } from "@/components/typhoon/layout"
+import { RefreshButton } from "@/components/typhoon/refresh-button"
+import { WalletBanner } from "@/components/typhoon/wallet-banner"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { prepareAgent } from "@/lib/bnb-policy"
+import { decodeProfile } from "@/lib/agent-profile"
+import { usePage } from "@/lib/router"
+import { download, registry, scan, short, useBnb } from "@/hooks/use-bnb"
 import deployment from "@/lib/bnb-testnet.json"
+import { Checklist, FirstAgent, WalletIntro } from "./overview"
 
-const rpcUrl = "https://bsc-testnet-rpc.publicnode.com"
-const scan = "https://testnet.bscscan.com"
-const registry = (
-  import.meta.env.VITE_BNB_TESTNET_REGISTRY || deployment.registryTyphoon
-)
-  .trim()
-  .toLowerCase()
-const abi = [
-  "function pool() view returns(address)",
-  "function typhoonProgram() view returns(uint256)",
-  "function isVault(address) view returns(bool)",
-  "function createVault(address,bytes32,bytes32,bytes) returns(address)",
-  "event VaultCreated(address indexed vault,address indexed owner,address indexed agent)",
-]
-type Provider = Eip1193Provider & {
-  on?: (event: string, handler: () => void) => void
-  removeListener?: (event: string, handler: () => void) => void
-}
-const injected = () => (window as Window & { ethereum?: Provider }).ethereum
-const short = (address: string) => address.slice(0, 6) + "…" + address.slice(-4)
-const storageKey = (owner: string) => "typhoon:97:" + registry + ":" + owner
-type Session = { owner: string; balance: string; wrapped: string }
-type Setup = {
-  agentKey: string
-  viewingKey: string
-  vaultOwner: string
-  vault?: string
-  creationTx: string
-}
-function download(setup: Setup) {
-  const file = new Blob(
-    [
-      JSON.stringify(
-        { ...setup, rpcUrl, deployment: "bnb-testnet.json", sponsor: true },
-        null,
-        2
-      ),
-    ],
-    { type: "application/json" }
+type State = ReturnType<typeof useBnb>
+const items = NAV.map((item) => ({
+  ...item,
+  comingSoon: ["positions", "spending", "trading"].includes(item.page),
+}))
+
+function PaymentRules({
+  state,
+  create = false,
+}: {
+  state: State
+  create?: boolean
+}) {
+  const fields = create ? state.draft : state.rules
+  const update = create ? state.setDraft : state.setRules
+  return (
+    <Section
+      title="Private transfer guardrails"
+      description="Agents can only send private WBNB transfers. The budget resets every 86,400 blocks."
+    >
+      <fieldset disabled={!!state.busy} className="grid gap-5">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="grid gap-2 text-sm font-medium">
+            WBNB per transfer
+            <Input
+              inputMode="decimal"
+              value={fields.perTx}
+              onChange={(e) => update({ ...fields, perTx: e.target.value })}
+            />
+          </label>
+          <label className="grid gap-2 text-sm font-medium">
+            WBNB per 86,400 blocks
+            <Input
+              inputMode="decimal"
+              value={fields.perWindow}
+              onChange={(e) => update({ ...fields, perWindow: e.target.value })}
+            />
+          </label>
+        </div>
+        <label className="grid gap-2 text-sm font-medium">
+          Allowed recipient vault
+          <Input
+            value={fields.recipient}
+            placeholder="0x… (optional)"
+            onChange={(e) => update({ ...fields, recipient: e.target.value })}
+          />
+          <span className="text-xs font-normal text-muted-foreground">
+            Leave blank to allow all eligible recipients.
+          </span>
+        </label>
+        <p className="text-sm text-muted-foreground">
+          Public withdrawals by agents · Coming soon
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            disabled={create && !!state.setup}
+            onClick={() => void state.run(create ? "create" : "save")}
+          >
+            <ShieldCheckIcon />
+            {create ? "Create vault" : "Save guardrails"}
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            {create
+              ? "Your wallet pays for creation. These limits have no expiry."
+              : "Previous transfers in this window still count."}
+          </span>
+        </div>
+      </fieldset>
+    </Section>
   )
-  const link = document.createElement("a")
-  link.href = URL.createObjectURL(file)
-  link.download = "setup.secret.json"
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 5000)
 }
-export default function BnbWallet() {
-  const [session, setSession] = useState<Session>()
-  const [setup, setSetup] = useState<Setup>()
-  const [vault, setVault] = useState("")
-  const [busy, setBusy] = useState("")
-  const [message, setMessage] = useState("")
-  const [tx, setTx] = useState("")
-  const [perTx, setPerTx] = useState("0.001")
-  const [perDay, setPerDay] = useState("0.005")
-  const [recipient, setRecipient] = useState("")
-  const [withdraw, setWithdraw] = useState(false)
-  const [amount, setAmount] = useState("")
-  useEffect(() => {
-    const provider = injected()
-    const clear = () => {
-      setSession(undefined)
-      setVault("")
-      setMessage("Wallet changed. Reconnect to continue.")
-    }
-    provider?.on?.("accountsChanged", clear)
-    provider?.on?.("chainChanged", clear)
-    return () => {
-      provider?.removeListener?.("accountsChanged", clear)
-      provider?.removeListener?.("chainChanged", clear)
-    }
-  }, [])
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = true
-    }
-    if (setup || busy) window.addEventListener("beforeunload", warn)
-    return () => window.removeEventListener("beforeunload", warn)
-  }, [setup, busy])
 
-  async function run(action: "connect" | "create" | "wrap" | "fund" | "open") {
-    if (busy) return
-    const raw = injected()
-    if (!raw) {
-      setMessage(
-        "Open Typhoon in a browser with an EVM wallet such as MetaMask."
-      )
-      return
-    }
-    setMessage("")
-    setBusy("Checking wallet…")
-    setTx("")
-    try {
-      if (action === "connect") {
-        await raw.request({ method: "eth_requestAccounts" })
-        if (
-          BigInt((await raw.request({ method: "eth_chainId" })) as string) !==
-          97n
-        ) {
-          try {
-            await raw.request({
-              method: "wallet_switchEthereumChain",
-              params: [{ chainId: "0x61" }],
-            })
-          } catch (error) {
-            if ((error as { code?: number }).code !== 4902) throw error
-            await raw.request({
-              method: "wallet_addEthereumChain",
-              params: [
-                {
-                  chainId: "0x61",
-                  chainName: "BNB Smart Chain Testnet",
-                  nativeCurrency: {
-                    name: "Test BNB",
-                    symbol: "tBNB",
-                    decimals: 18,
-                  },
-                  rpcUrls: [rpcUrl],
-                  blockExplorerUrls: [scan],
-                },
-              ],
-            })
-          }
-        }
+function AgentList({ state }: { state: State }) {
+  return (
+    <Section
+      title="Your agents"
+      aside={!state.selected &&
+        <Button asChild size="sm" variant="outline">
+          <a href="#/vault">
+            <PlusIcon />
+            Add an agent
+          </a>
+        </Button>
       }
-      const provider = new BrowserProvider(raw, 97)
-      if (
-        (await provider.getNetwork()).chainId !== 97n ||
-        registry !== deployment.registryTyphoon
-      )
-        throw Error("NETWORK")
-      const signer = await provider.getSigner()
-      const owner = await signer.getAddress()
-      if (action !== "connect" && owner !== session?.owner)
-        throw Error("NETWORK")
-      const reg = new Contract(registry, abi, signer)
-      const token = new Contract(
-        deployment.token1,
-        [
-          "function balanceOf(address) view returns(uint256)",
-          "function deposit() payable",
-          "function transfer(address,uint256) returns(bool)",
-        ],
-        signer
-      )
-      const [pool, program] = await Promise.all([
-        reg.pool(),
-        reg.typhoonProgram(),
-      ])
-      if (
-        pool.toLowerCase() !== deployment.pool ||
-        program !== BigInt(deployment.typhoonProgram)
-      )
-        throw Error("NETWORK")
-      if (action === "connect") {
-        const last = localStorage.getItem(storageKey(owner))
-        setVault(last || "")
-        setMessage("")
-      } else {
-        const checkVault = async () => {
-          const addr = getAddress(vault.trim())
-          if (
-            !(await reg.isVault(addr)) ||
-            (await new Contract(
-              addr,
-              ["function owner() view returns(address)"],
-              provider
-            ).owner()) !== owner
-          )
-            throw Error("VAULT")
-          return addr
-        }
-        if (action === "open") {
-          const addr = await checkVault()
-          localStorage.setItem(storageKey(owner), addr)
-          const balance = await token.balanceOf(addr)
-          setMessage("Public vault balance · " + formatEther(balance) + " WBNB")
-        } else {
-          setBusy("Confirm in your wallet…")
-          if (action === "create") {
-            const allowed = recipient.trim() ? getAddress(recipient.trim()) : ""
-            if (allowed && BigInt(allowed) === 0n) throw Error("LIMIT")
-            const agent = await prepareAgent(
-              deployment.token1,
-              perTx,
-              perDay,
-              allowed,
-              withdraw
-            )
-            const sent = await reg.createVault(...agent.args)
-            setTx(sent.hash)
-            const backup = {
-              creationTx: sent.hash,
-              vaultOwner: owner,
-              viewingKey: agent.viewingKey,
-              agentKey: agent.agentKey,
-            }
-            setSetup(backup)
-            setBusy("Waiting for the vault…")
-            const receipt = await sent.wait()
-            const log = receipt.logs.find(
-              (l: { address: string; topics: string[] }) =>
-                l.address.toLowerCase() === registry &&
-                l.topics[0] ===
-                  reg.interface.getEvent("VaultCreated")!.topicHash
-            )
-            const event = reg.interface.parseLog(log)!
-            if (
-              event.args.owner !== owner ||
-              event.args.agent !== agent.address
-            )
-              throw Error("VAULT")
-            const addr = event.args.vault
-            setSetup({ ...backup, vault: addr })
-            setVault(addr)
-            localStorage.setItem(storageKey(owner), addr)
-            setMessage(
-              "Vault created. Save the private setup before leaving this page."
-            )
-          } else {
-            const value = parseEther(amount)
-            if (value <= 0n) throw Error("LIMIT")
-            const sent =
-              action === "wrap"
-                ? await token.deposit({ value })
-                : await token.transfer(await checkVault(), value)
-            setTx(sent.hash)
-            setBusy("Confirming on BNB Chain…")
-            await sent.wait()
-            setAmount("")
-            setMessage(
-              action === "wrap"
-                ? "Wrapped tBNB in your wallet."
-                : "WBNB sent to the public vault. The agent can now shield it."
-            )
-          }
-        }
+    >
+      {Object.keys(state.agents).length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          This wallet has no BNB testnet vault yet.
+        </p>
+      )}
+      {Object.entries(state.agents).map(([address, name], index) => {
+        const { label, avatar } = decodeProfile(name)
+        return (
+          <button
+            key={address}
+            disabled={!!state.busy}
+            onClick={() => void state.run("open", address)}
+            className="flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left hover:bg-muted"
+          >
+            <AgentAvatar index={index} avatar={avatar} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold">
+                {label}
+              </span>
+              <span className="font-mono text-xs text-muted-foreground">
+                {short(address)}
+              </span>
+            </span>
+            {state.selected?.address === address && (
+              <span className="text-xs text-signal">Selected</span>
+            )}
+          </button>
+        )
+      })}
+    </Section>
+  )
+}
+
+function Activity({ state }: { state: State }) {
+  const vault = state.selected
+  return (
+    <Section
+      title="Recent activity"
+      description={
+        vault ? "Veil settlements in the last 1,000 blocks." : undefined
       }
-      setSession({
-        owner,
-        balance: formatEther(await provider.getBalance(owner)),
-        wrapped: formatEther(await token.balanceOf(owner)),
-      })
-    } catch (error) {
-      const code = (error as { code?: string | number }).code
-      const reason = error instanceof Error ? error.message : ""
-      setMessage(
-        code === 4001 || code === "ACTION_REJECTED"
-          ? "Wallet request cancelled."
-          : reason === "VAULT"
-            ? "Use a Typhoon vault owned by this wallet."
-            : reason === "LIMIT" || code === "INVALID_ARGUMENT"
-              ? "Check the address and amounts. The daily limit must cover one payment."
-              : reason === "NETWORK"
-                ? "Reconnect on BNB Chain testnet. Check the network and registry."
-                : "Could not confirm the request. Check your wallet and transaction history before retrying."
-      )
-    } finally {
-      setBusy("")
-    }
-  }
-  const disabled = Boolean(busy)
+    >
+      {!vault ? (
+        <p className="text-sm text-muted-foreground">
+          Your agent’s activity will appear here.
+        </p>
+      ) : (
+        <>
+          {vault.events.map((event) => (
+            <a
+              key={event.hash}
+              className="flex items-center justify-between gap-2 border-b py-3 text-sm hover:underline"
+              href={scan + "/tx/" + event.hash}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {event.title}
+              <span className="font-mono text-xs text-muted-foreground">
+                #{event.block}
+              </span>
+            </a>
+          ))}
+          {!vault.events.length && (
+            <p className="text-sm text-muted-foreground">
+              {vault.unavailable
+                ? "Your wallet couldn’t load settlement logs."
+                : "No recent settlements."}
+            </p>
+          )}
+          <a
+            className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-signal hover:underline"
+            href={scan + "/address/" + vault.address}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Vault on BscScan
+            <ArrowUpRightIcon className="size-4" />
+          </a>
+        </>
+      )}
+    </Section>
+  )
+}
+
+function Overview({ state }: { state: State }) {
+  const { selected, profile, run } = state
   return (
     <>
-      <header className="flex h-16 items-center justify-between gap-2 border-b px-4 sm:px-8">
-        <div className="flex items-center gap-2 font-semibold">
-          <Logo className="size-8" />
-          <span className="hidden sm:inline">Typhoon</span>
+      {selected ? (
+        <div className="surface overflow-hidden">
+          <WalletBanner>
+            <div className="flex flex-wrap items-center gap-3">
+              <AgentAvatar index={0} avatar={profile.avatar} size="lg" />
+              <h2 className="min-w-0 text-xl font-semibold wrap-anywhere">
+                {profile.label}
+              </h2>
+              <button
+                className="inline-flex items-center gap-2 font-mono text-xs text-blue-100"
+                onClick={() =>
+                  void navigator.clipboard.writeText(selected.address)
+                }
+                title="Copy vault address"
+              >
+                {short(selected.address)} <CopyIcon className="size-3.5" />
+              </button>
+            </div>
+            <div>
+              <p className="text-sm text-blue-100">Public vault balance</p>
+              <div className="display my-1 text-3xl wrap-anywhere sm:text-4xl">
+                {selected.balance} WBNB
+              </div>
+              <p className="text-sm text-blue-100">
+                Check shielded funds with your agent.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                asChild
+                className="h-10 rounded-full bg-white text-slate-950 hover:bg-blue-50"
+              >
+                <a href="#/funding">
+                  <CoinsIcon />
+                  Add funds
+                </a>
+              </Button>
+              <Button
+                asChild
+                variant="ghost"
+                className="h-10 rounded-full bg-white/10 text-white hover:bg-white/20 hover:text-white"
+              >
+                <a href="#/guardrails">
+                  <ShieldCheckIcon />
+                  Guardrails
+                </a>
+              </Button>
+            </div>
+          </WalletBanner>
+          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-7">
+            <span className="flex items-center gap-2 text-sm font-medium">
+              <ShieldCheckIcon className="size-5 text-steel" />
+              {selected.paused ? "Payments paused" : "Guardrails set"}
+            </span>
+            <Button
+              variant="outline"
+              disabled={!!state.busy}
+              onClick={() => void run("pause")}
+            >
+              {selected.paused ? <PlayIcon /> : <PauseIcon />}
+              {selected.paused ? "Resume payments" : "Pause payments"}
+            </Button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <NetworkMenu locked={disabled} />
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() => void run("connect")}
+      ) : (
+        <FirstAgent bnb />
+      )}
+      <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="grid min-w-0 gap-6">
+          <AgentList state={state} />
+          {!selected && (
+            <Checklist
+              steps={[
+                { title: "Connect your wallet", done: true },
+                {
+                  title: "Add an agent and set guardrails",
+                  done: false,
+                  action: {
+                    label: "Add an agent",
+                    href: "#/vault",
+                    icon: PlusIcon,
+                  },
+                },
+                { title: "Share the setup file with your agent", done: false },
+                { title: "Add WBNB to the vault", done: false },
+              ]}
+            />
+          )}
+        </div>
+        <Activity state={state} />
+      </div>
+    </>
+  )
+}
+
+function Funding({ state }: { state: State }) {
+  const { amount, setAmount, session, selected, run, busy } = state
+  return (
+    <Section
+      title="Fund your agent"
+      description="Wrap faucet tBNB in your wallet, then send WBNB to this vault. Keep some tBNB for gas."
+    >
+      <div className="grid gap-5 text-sm">
+        <div>
+          <p className="text-muted-foreground">Your wallet</p>
+          <p className="font-medium wrap-anywhere">
+            {session?.balance} tBNB · {session?.wrapped} WBNB
+          </p>
+          <a
+            href="https://www.bnbchain.org/en/testnet-faucet"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-signal hover:underline"
           >
-            <WalletIcon />
-            {session ? short(session.owner) : "Connect"}
+            BNB testnet faucet
+            <ArrowUpRightIcon className="size-4" />
+          </a>
+        </div>
+        <div className="border-y py-4">
+          <p className="text-muted-foreground">Public vault balance</p>
+          <p className="font-semibold wrap-anywhere">
+            {selected?.balance} WBNB
+          </p>
+          <p className="mt-1 font-mono text-xs break-all">
+            {selected?.address}
+          </p>
+        </div>
+        <label className="grid gap-2 font-medium">
+          Amount
+          <Input
+            inputMode="decimal"
+            placeholder="0.00"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            disabled={!amount || !!busy}
+            onClick={() => void run("wrap")}
+          >
+            Wrap tBNB
+          </Button>
+          <Button disabled={!amount || !!busy} onClick={() => void run("fund")}>
+            Send WBNB
           </Button>
         </div>
-      </header>
-      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
-        <p className="mb-2 text-xs font-semibold tracking-widest text-signal uppercase">
-          BNB Chain testnet · 97
+        <p className="text-muted-foreground">
+          Funding is public. Your agent shields the WBNB in Veil.
         </p>
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
-          Agent payments
-        </h1>
-        <p className="mt-3 max-w-2xl text-muted-foreground">
-          Set WBNB spending limits for a Veil vault. Your agent proves payments
-          locally and Typhoon sponsors settlement. Use test funds only.
-        </p>
+      </div>
+    </Section>
+  )
+}
+
+export default function BnbWallet() {
+  const route = usePage()
+  const page =
+    route === "vault" ||
+    items.some((item) => !item.comingSoon && item.page === route)
+      ? route
+      : "overview"
+  const state = useBnb()
+  const {
+    session,
+    selected,
+    profile,
+    run,
+    busy,
+    setup,
+    setSetup,
+    message,
+    tx,
+  } = state
+  const disabled = !!busy
+  const connect = () => void run("connect")
+  const agent = selected ? (
+    <>
+      <AgentAvatar index={0} avatar={profile.avatar} size="xs" />
+      <span className="truncate text-sidebar-foreground">{profile.label}</span>
+    </>
+  ) : (
+    "Selected agent"
+  )
+  const needsAgent = ["guardrails", "funding", "history"].includes(page)
+  const sidebar = (
+    <DashboardSidebar
+      current={page}
+      items={items}
+      count={Object.keys(state.agents).length}
+      agent={agent}
+      network={
+        <div className="flex items-center gap-2 px-2 pb-1 text-xs group-data-[collapsible=icon]:hidden">
+          <span
+            className={
+              session
+                ? "size-2 rounded-full bg-success"
+                : "size-2 rounded-full bg-warning"
+            }
+          />
+          {session ? "BNB Chain" : "Not connected"}
+          <span className="ml-auto rounded-sm border px-1.5 py-px text-faint">
+            Test network
+          </span>
+        </div>
+      }
+    />
+  )
+  const wallet = session ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="sm">
+          <span className="size-1.5 rounded-full bg-success" />
+          <span className="sr-only">Your wallet</span>
+          <span className="num hidden sm:inline">{short(session.owner)}</span>
+          <WalletIcon className="sm:hidden" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuLabel className="font-mono text-xs break-all">
+          {session.owner}
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          onSelect={() => void navigator.clipboard.writeText(session.owner)}
+        >
+          <CopyIcon />
+          Copy address
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={disabled || !!setup}
+          onSelect={state.disconnect}
+        >
+          <LogOutIcon />
+          Disconnect
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : (
+    <Button size="sm" onClick={connect} disabled={disabled}>
+      <WalletIcon />
+      <span className="hidden sm:inline">Connect wallet</span>
+      <span className="sm:hidden">Connect</span>
+    </Button>
+  )
+  const header = (
+    <DashboardHeader
+      network={<NetworkMenu locked={disabled} />}
+      wallet={wallet}
+      breadcrumbs={
+        <nav
+          className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground"
+          aria-label="Breadcrumb"
+        >
+          {selected && needsAgent && (
+            <a
+              href="#/agents"
+              className="hidden min-w-0 items-center gap-2 sm:flex"
+            >
+              {agent} /
+            </a>
+          )}
+          <span className="truncate">{PAGE_TITLES[page]}</span>
+        </nav>
+      }
+    />
+  )
+  return (
+    <Dashboard page={page} sidebar={sidebar} header={header}>
+      <div className="flex flex-col gap-6">
         {(busy || message || tx) && (
           <div
             className="mt-5 rounded-lg border bg-muted p-3 text-sm"
@@ -359,164 +521,178 @@ export default function BnbWallet() {
             </div>
           </section>
         )}
-        <div className="mt-7 grid items-start gap-5 md:grid-cols-[1.2fr_1fr]">
-          <section className="surface grid gap-5 p-5 sm:p-6">
-            <div className="flex items-center gap-3">
-              <AgentAvatar index={0} size="lg" />
-              <div>
-                <h2 className="text-xl font-semibold">Create an agent</h2>
-                <p className="text-sm text-muted-foreground">
-                  Payment guardrails
-                </p>
-              </div>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="grid gap-2 text-sm font-medium">
-                WBNB per payment
-                <Input
-                  inputMode="decimal"
-                  value={perTx}
-                  onChange={(e) => setPerTx(e.target.value)}
-                />
-              </label>
-              <label className="grid gap-2 text-sm font-medium">
-                WBNB per UTC day
-                <Input
-                  inputMode="decimal"
-                  value={perDay}
-                  onChange={(e) => setPerDay(e.target.value)}
-                />
-              </label>
-            </div>
-            <label className="grid gap-2 text-sm font-medium">
-              Allowed recipient
-              <Input
-                value={recipient}
-                placeholder="0x… (optional)"
-                onChange={(e) => setRecipient(e.target.value)}
-              />
-              <span className="text-xs font-normal text-muted-foreground">
-                Leave blank to allow all eligible recipients.
-              </span>
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={withdraw}
-                onChange={(e) => setWithdraw(e.target.checked)}
-              />{" "}
-              Allow public withdrawals
-            </label>
-            <Button
-              disabled={disabled || !!setup}
-              onClick={() => void run(session ? "create" : "connect")}
-            >
-              <ShieldCheckIcon />
-              {session ? "Create vault" : "Connect EVM wallet"}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              Your wallet pays for creation. Vault addresses and funding are
-              public. These limits have no expiry.
-            </p>
-          </section>
-          <div className="grid min-w-0 gap-5">
-            <section className="surface grid gap-4 p-5 sm:p-6">
-              <h2 className="text-xl font-semibold">Fund a vault</h2>
-              <p className="text-sm text-muted-foreground">
-                Get faucet tBNB, wrap it in your wallet, then send WBNB to your
-                agent’s vault. Keep some tBNB for gas.
-              </p>
-              <a
-                href="https://www.bnbchain.org/en/testnet-faucet"
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 text-sm font-medium underline"
-              >
-                BNB testnet faucet
-                <ArrowUpRightIcon className="size-4" />
-              </a>
-              {session && (
-                <>
-                  <p className="text-sm break-words tabular-nums">
-                    {session.balance} tBNB · {session.wrapped} WBNB
-                  </p>
-                  <label className="grid gap-2 text-sm font-medium">
-                    Vault address
-                    <Input
-                      value={vault}
-                      onChange={(e) => setVault(e.target.value)}
-                      placeholder="0x…"
-                    />
-                  </label>
-                  <Button
-                    disabled={disabled || !vault}
-                    variant="outline"
-                    onClick={() => void run("open")}
-                  >
-                    Check vault balance
-                  </Button>
-                  <label className="grid gap-2 text-sm font-medium">
-                    Amount
-                    <Input
-                      inputMode="decimal"
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
-                      placeholder="0.00"
-                    />
-                  </label>
-                  <div className="flex flex-wrap gap-2">
+        {!session && page !== "developer" ? (
+          <WalletIntro bnb connect={connect} busy={disabled} />
+        ) : (
+          <>
+            <PageHeader
+              title={
+                page === "history" ? "Transaction history" : PAGE_TITLES[page]
+              }
+              className="pb-0 lg:pb-0"
+              actions={
+                session && page !== "vault" && page !== "developer" ? (
+                  <RefreshButton
+                    busy={disabled}
+                    onClick={() => void run("refresh")}
+                  />
+                ) : undefined
+              }
+            />
+            {page === "overview" && <Overview state={state} />}
+            {page === "agents" && (
+              <>
+                <AgentList state={state} />
+                <Section
+                  title="Open an existing agent"
+                  description="Use a BNB testnet vault address owned by your connected wallet."
+                >
+                  <div className="grid gap-3">
+                    <label className="grid gap-2 text-sm">
+                      Vault address
+                      <Input
+                        placeholder="0x…"
+                        value={state.address}
+                        onChange={(e) => state.setAddress(e.target.value)}
+                      />
+                    </label>
                     <Button
-                      disabled={disabled || !amount}
-                      variant="outline"
-                      onClick={() => void run("wrap")}
+                      className="justify-self-start"
+                      disabled={disabled || !state.address}
+                      onClick={() => void run("open", state.address)}
                     >
-                      Wrap tBNB
-                    </Button>
-                    <Button
-                      disabled={disabled || !amount || !vault}
-                      onClick={() => void run("fund")}
-                    >
-                      Send WBNB
+                      Open vault
                     </Button>
                   </div>
-                </>
-              )}
-            </section>
-            <section className="surface grid gap-3 p-5 text-sm sm:p-6">
-              <h2 className="font-semibold">Agent setup</h2>
-              <p className="text-muted-foreground">
-                Use the Linux x86-64 wallet skill to register, shield funds and
-                send private payments.
-              </p>
-              <a
-                href="https://github.com/typhoonmixer/typhoon-agentic-wallet-evm"
-                className="underline"
-                rel="noreferrer"
-                target="_blank"
+                </Section>
+              </>
+            )}
+            {page === "vault" && selected && (
+              <Section
+                title="This wallet already has an agent"
+                description="BNB testnet supports one vault per wallet."
               >
-                Get the EVM skill ↗
-              </a>
-              <div className="flex flex-wrap gap-3 text-xs">
-                {Object.entries({
-                  Registry: registry,
-                  Veil: deployment.pool,
-                  WBNB: deployment.token1,
-                }).map(([name, address]) => (
+                <a className="underline" href="#/agents">
+                  Manage agent
+                </a>
+              </Section>
+            )}
+            {page === "vault" && !selected && (
+              <>
+                <Section
+                  title="Agent profile"
+                  description="On BNB testnet, names and avatars are saved in this browser."
+                >
+                  <div className="grid gap-5">
+                    <label className="grid gap-2 text-sm font-medium">
+                      Agent name
+                      <Input
+                        maxLength={40}
+                        placeholder="Agent name"
+                        value={state.label}
+                        disabled={disabled}
+                        onChange={(e) => state.setLabel(e.target.value)}
+                      />
+                    </label>
+                    <AvatarPicker
+                      value={state.avatar}
+                      onChange={state.setAvatar}
+                      disabled={disabled}
+                    />
+                  </div>
+                </Section>
+                <PaymentRules state={state} create />
+              </>
+            )}
+            {needsAgent && !selected && (
+              <>
+                <FirstAgent bnb />
+                <a
+                  href="#/agents"
+                  className="text-sm font-semibold text-signal"
+                >
+                  Open an existing agent
+                </a>
+              </>
+            )}
+            {selected && page === "funding" && <Funding state={state} />}
+            {selected && page === "history" && <Activity state={state} />}
+            {selected &&
+              page === "guardrails" &&
+              (state.editable ? (
+                <PaymentRules state={state} />
+              ) : (
+                <Section
+                  title="Unlock guardrails"
+                  description="Use this agent’s setup file to read its encrypted limits. The keys stay in this tab."
+                >
+                  {setup?.vault === selected.address ? (
+                    <Button
+                      disabled={disabled}
+                      onClick={() => void run("unlock")}
+                    >
+                      Unlock guardrails
+                    </Button>
+                  ) : (
+                    <label className="grid gap-2 text-sm">
+                      Private setup file
+                      <Input
+                        type="file"
+                        accept=".json"
+                        disabled={disabled}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ""
+                          if (file) void run("unlock", undefined, file)
+                        }}
+                      />
+                    </label>
+                  )}
+                </Section>
+              ))}
+            {page === "developer" && (
+              <Section
+                title="Connect your agent"
+                description="Keep the private setup file secure. Only share it with the agent that will use this vault."
+              >
+                <div className="grid gap-4 text-sm">
+                  <p>
+                    Install the Linux x86-64 EVM skill. Give the agent its setup
+                    file with owner-only permissions (0600). Your agent
+                    generates proofs locally and Typhoon sponsors settlement on
+                    BNB testnet.
+                  </p>
                   <a
-                    key={name}
-                    href={scan + "/address/" + address}
-                    target="_blank"
-                    rel="noreferrer"
+                    href="https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/cairo-parity/typhoon-agent-wallet-evm-linux-x64.tar.gz"
                     className="underline"
+                    rel="noreferrer"
+                    target="_blank"
                   >
-                    {name} ↗
+                    Download the BNB testnet skill ↗
                   </a>
-                ))}
-              </div>
-            </section>
-          </div>
-        </div>
-      </main>
-    </>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {Object.entries({
+                      Registry: registry,
+                      Veil: deployment.pool,
+                      WBNB: deployment.token1,
+                    }).map(([name, address]) => (
+                      <a
+                        key={name}
+                        href={scan + "/address/" + address}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline"
+                      >
+                        {name} ↗
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              </Section>
+            )}
+          </>
+        )}
+      </div>
+    </Dashboard>
   )
 }

@@ -46,6 +46,22 @@ export function App() {
   const Current = PAGES[page]
   return (
     <AgentSwitchProvider>
+      <Dashboard page={page} sidebar={<AppSidebar current={page} />} header={<SiteHeader page={page} />}>
+        <RegistryNotice />
+        <Current />
+      </Dashboard>
+    </AgentSwitchProvider>
+  )
+}
+
+export function Dashboard({ page, sidebar, header, children }: {
+  page: Page
+  sidebar: React.ReactNode
+  header: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <>
       {/* The hash is the router's: move focus to the page instead of following the link. */}
       <a
         href="#main"
@@ -58,21 +74,20 @@ export function App() {
         Skip to content
       </a>
       <SidebarProvider defaultOpen={sidebarStartsOpen()}>
-        <AppSidebar current={page} />
+        {sidebar}
         <SidebarInset className="min-w-0">
-          <SiteHeader page={page} />
+          {header}
           <main
             key={page}
             id="main"
             tabIndex={-1}
             className="animate-rise outline-none @container/main mx-auto flex w-full max-w-6xl flex-1 flex-col overflow-x-clip px-4 py-5 sm:px-6 lg:px-9 lg:py-8"
           >
-            <RegistryNotice />
-            <Current />
+            {children}
           </main>
           <MobileNav current={page} />
         </SidebarInset>
       </SidebarProvider>
-    </AgentSwitchProvider>
+    </>
   )
 }

@@ -122,7 +122,7 @@ function useSteps(): Step[] {
   ]
 }
 
-function Checklist({ steps, title = "Get started" }: { steps: Step[]; title?: string }) {
+export function Checklist({ steps, title = "Get started" }: { steps: Step[]; title?: string }) {
   const current = steps.findIndex((s) => !s.done)
   const doneCount = steps.filter((s) => s.done).length
   return (
@@ -228,26 +228,41 @@ function Access({ value: [ok, text] }: { value: [boolean, string] }) {
 
 function Intro() {
   const t = useTyphoon()
+  return <WalletIntro connect={() => void t.connectWallet()} busy={t.busy.connect}
+    status={t.status.connect && <StatusAlert status={t.status.connect} />} />
+}
+
+export function WalletIntro({connect,busy,status,bnb = false}: {
+  connect: () => void
+  busy?: boolean
+  status?: React.ReactNode
+  bnb?: boolean
+}) {
+  const access: typeof WHO_SEES = bnb ? [
+    {who:"You", rules:[true,"Manage with your setup file"],money:[true,"See public funds in Typhoon"]},
+    {who:"Your agent",rules:[true,"Read its limits"],money:[true,"See and spend shielded funds"]},
+    {who:"Everyone else",rules:[false,"Encrypted"],money:[true,"See public funds and withdrawals"]},
+  ] : WHO_SEES
   return (
     <div className="flex flex-col gap-6">
       <WalletBanner>
         <span className="flex items-center gap-2 text-sm font-medium text-blue-100">
-          <LockKeyholeIcon className="size-4" aria-hidden /> Typhoon on Starknet
+          <LockKeyholeIcon className="size-4" aria-hidden /> Typhoon on {bnb ? "BNB Chain testnet" : "Starknet"}
         </span>
         <div>
           <h1 className="display text-3xl leading-tight sm:text-[2.375rem]">Your private agent wallets</h1>
           <p className="mt-2 max-w-[48ch] text-[0.9375rem] leading-relaxed text-blue-100">
-            Connect your wallet to see balances, review transactions and control what each AI agent can do.
+            {bnb ? "Connect your wallet to set limits on private WBNB transfers and review activity. Use test funds only." : "Connect your wallet to see balances, review transactions and control what each AI agent can do."}
           </p>
         </div>
-        <Button size="lg" className="h-11 self-start rounded-full bg-white px-5 font-semibold text-slate-950 hover:bg-blue-50" onClick={() => void t.connectWallet()} disabled={t.busy.connect}>
-          {t.busy.connect ? <Spinner /> : <WalletIcon />}
+        <Button size="lg" className="h-11 self-start rounded-full bg-white px-5 font-semibold text-slate-950 hover:bg-blue-50" onClick={connect} disabled={busy}>
+          {busy ? <Spinner /> : <WalletIcon />}
           Connect wallet
         </Button>
       </WalletBanner>
-      {t.status.connect && <StatusAlert status={t.status.connect} />}
+      {status}
       <div className="grid items-stretch gap-5 @4xl/main:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <GuardrailPreview />
+        <GuardrailPreview bnb={bnb} />
         <section aria-labelledby="how-title" className="surface flex flex-col p-5 sm:p-6">
           <h2 id="how-title" className="heading text-lg">Set up your first agent</h2>
           <ol className="my-5 flex flex-1 flex-col justify-between gap-4">
@@ -256,7 +271,7 @@ function Intro() {
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-signal/10 text-sm font-semibold text-signal">{i + 1}</span>
                 <div>
                   <h3 className="text-sm font-semibold">{title}</h3>
-                  <p className="mt-0.5 text-[0.8125rem] leading-5 text-muted-foreground">{body}</p>
+                  <p className="mt-0.5 text-[0.8125rem] leading-5 text-muted-foreground">{bnb && i === 1 ? "Set WBNB limits and allowed recipients for private transfers. Trading, DeFi and real-world spending are coming soon." : body}</p>
                 </div>
               </li>
             ))}
@@ -272,11 +287,11 @@ function Intro() {
             Who can see what
           </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient.
+            {bnb ? "Vault addresses and funding are public. Your agent shields WBNB in Veil for private payments." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
           </p>
         </div>
         <ul className="surface flex flex-col sm:hidden">
-          {WHO_SEES.map((r) => (
+          {access.map((r) => (
             <li key={r.who} className="flex flex-col gap-2 border-b px-5 py-4 last:border-b-0">
               <span className="text-sm font-medium">{r.who}</span>
               <span className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
@@ -304,7 +319,7 @@ function Intro() {
               </tr>
             </thead>
             <tbody>
-              {WHO_SEES.map((r) => (
+              {access.map((r) => (
                 <tr key={r.who} className="border-b last:border-b-0">
                   <th scope="row" className="px-5 py-4 align-top text-sm font-medium">
                     {r.who}
@@ -716,27 +731,7 @@ function Home() {
           <StatusAlert status={t.status.controls} />
         </>
       ) : (
-        <section
-          className="surface @container flex flex-col gap-5 p-6 sm:p-7"
-          aria-labelledby="first-agent-title"
-        >
-          <div className="flex flex-col gap-5 @lg:flex-row @lg:items-center @lg:gap-7">
-            <StatusDial tone="muted" className="size-24">
-              <BotIcon className="size-6 text-muted-foreground" aria-hidden />
-            </StatusDial>
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <h2 id="first-agent-title" className="display text-[1.75rem] leading-9">
-                Add your first agent
-              </h2>
-              <p className="max-w-[54ch] text-[0.9375rem] leading-relaxed text-muted-foreground">
-                Each agent gets its own account that only your wallet controls. Add as many as you like.
-              </p>
-            </div>
-            <Button asChild>
-              <a href={hrefOf("vault")}>Add an agent</a>
-            </Button>
-          </div>
-        </section>
+        <FirstAgent />
       )}
 
       <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
@@ -776,4 +771,30 @@ export function OverviewPage() {
     )
   if (t.locked) return <LockedEmpty />
   return <Home />
+}
+
+export function FirstAgent({bnb = false}: {bnb?: boolean}) {
+  return (
+        <section
+          className="surface @container flex flex-col gap-5 p-6 sm:p-7"
+          aria-labelledby="first-agent-title"
+        >
+          <div className="flex flex-col gap-5 @lg:flex-row @lg:items-center @lg:gap-7">
+            <StatusDial tone="muted" className="size-24">
+              <BotIcon className="size-6 text-muted-foreground" aria-hidden />
+            </StatusDial>
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <h2 id="first-agent-title" className="display text-[1.75rem] leading-9">
+                Add your first agent
+              </h2>
+              <p className="max-w-[54ch] text-[0.9375rem] leading-relaxed text-muted-foreground">
+                {bnb ? "Create one private transfer vault per wallet on BNB testnet. Use a different wallet for a second agent." : "Each agent gets its own account that only your wallet controls. Add as many as you like."}
+              </p>
+            </div>
+            <Button asChild>
+              <a href={hrefOf("vault")}>Add an agent</a>
+            </Button>
+          </div>
+        </section>
+  )
 }
