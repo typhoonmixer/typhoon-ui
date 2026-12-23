@@ -1,8 +1,8 @@
 // The Guardrails page's Trading tab: the owner's trading rules for an agent that trades. Plain words
 // here; what each rule does inside the proof is in docs/TRADING.md.
 
-import { type ReactNode } from "react"
-import { CandlestickChartIcon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { type ReactNode, useEffect, useState } from "react"
+import { CandlestickChartIcon, CheckIcon, LockKeyholeIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { MAX_POSITIONS, MAX_TRADING_TOKENS } from "../../lib/typhoon/core/index.ts"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -17,10 +17,11 @@ import { findKnownToken, isQuoteToken, quoteToken, tradingTokens } from "@/lib/t
 import { type Draft } from "@/lib/typhoon/guardrails"
 import { networkProtocols } from "@/lib/typhoon/networks"
 import { useTyphoon } from "@/lib/typhoon/store"
-import { type TradingDraft, defaultTradingDraft } from "@/lib/typhoon/trading"
+import { defaultTradingDraft, type TradingDraft } from "@/lib/typhoon/trading"
+import { loadTradingDefaults, manualDefaults, selectTokenList, type TokenDefaults } from "@/lib/typhoon/trading-defaults"
 
-type Key = { [K in keyof TradingDraft]: TradingDraft[K] extends string ? K : never }[keyof TradingDraft]
-type Flag = { [K in keyof TradingDraft]: TradingDraft[K] extends boolean ? K : never }[keyof TradingDraft]
+type Key = { [K in keyof TradingDraft]-?: TradingDraft[K] extends string ? K : never }[keyof TradingDraft]
+type Flag = { [K in keyof TradingDraft]-?: TradingDraft[K] extends boolean ? K : never }[keyof TradingDraft]
 
 /** A number the owner types, with its unit before ($) or after (%, hours…). */
 function Num({
@@ -104,13 +105,13 @@ const Pair = ({ children }: { children: ReactNode }) => (
 )
 
 /** Turns trading on with the suggested rules, and lets the agent use a swap app if it can't yet. */
-function turnOnTrading(x: Draft, swaps: string[]): void {
-  x.trading = defaultTradingDraft()
+function turnOnTrading(x: Draft, swaps: string[], defaults: TokenDefaults): void {
+  x.trading = { ...defaultTradingDraft(), tokens: [...defaults.allow] }
   const allowed = (p: string) => x.protocols.some((q) => BigInt(q) === BigInt(p))
   if (swaps.length && !swaps.some(allowed)) x.protocols.push(swaps[0])
 }
 
-function TokenList() {
+function TokenList({ defaults }: { defaults?: TokenDefaults }) {
   const t = useTyphoon()
   const tr = t.session.draft.trading!
   const who = t.vaultLabel
@@ -118,7 +119,11 @@ function TokenList() {
   const quote = quoteToken(t.settings.chainId, t.settings.registry)
   const quoteSymbol =
     (quote !== undefined && findKnownToken(t.settings.chainId, t.settings.registry, `0x${quote.toString(16)}`)?.symbol) || "USDC"
-  const same = (a: string, b: bigint) => {
+  const allow = tr.list === "allow"
+  const suggested = defaults?.[tr.list]
+  const usingDefaults = suggested && tokens.length === suggested.length &&
+    suggested.every((a) => tokens.some((b) => same(b, BigInt(a))))
+  function same(a: string, b: bigint) {
     try {
       return BigInt(a.trim()) === b
     } catch {
@@ -134,40 +139,73 @@ function TokenList() {
           variant="outline"
           value={tr.list}
           aria-labelledby="trading-list-label"
-          onValueChange={(v) => v && t.updateDraft((x) => void (x.trading!.list = v as TradingDraft["list"]))}
-          className="flex flex-wrap justify-start"
+          onValueChange={(v) => {
+            if (v === "allow" || v === "block") {
+              t.updateDraft((x) => selectTokenList(x.trading!, v, defaults ?? manualDefaults))
+            }
+          }}
+          className="grid w-full grid-cols-1 @[22rem]/field-group:flex @[22rem]/field-group:justify-start"
         >
-          <ToggleGroupItem value="allow" className="px-3 text-[0.8125rem]">
-            Only these tokens
-          </ToggleGroupItem>
-          <ToggleGroupItem value="block" className="px-3 text-[0.8125rem]">
-            Any token except these
-          </ToggleGroupItem>
-        </ToggleGroup>
-        <FieldDescription>
-          {tr.list === "allow"
-            ? `${who} can buy only the tokens below, always paying with USDC and selling back to USDC.`
-            : `${who} can buy any token Typhoon has a price for, except the ones below.`}
-        </FieldDescription>
-      </Field>
-      {tokens.length > 0 && (
-        <ul className="flex flex-wrap gap-2" aria-label="Tokens on the list">
-          {tokens.map((a) => (
-            <li key={a} className="flex items-center gap-1 rounded-md border bg-muted/40 py-1 pr-1 pl-2.5 text-sm">
-              <span className="font-medium">{t.tokenName(a)}</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                aria-label={`Remove ${t.tokenName(a)}`}
-                onClick={() => t.updateDraft((x) => void (x.trading!.tokens = x.trading!.tokens.filter((b) => b !== a)))}
-              >
-                <XIcon />
-              </Button>
-            </li>
+          {(["allow", "block"] as const).map((mode) => (
+            <ToggleGroupItem key={mode} value={mode}
+              disabled={!defaults && !tr.otherTokens && mode !== tr.list}
+              className="h-9 px-3 text-[0.8125rem] data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground">
+              {tr.list === mode && <CheckIcon className="size-3.5" />}
+              {mode === "allow" ? "Only these tokens" : "Any token except these"}
+            </ToggleGroupItem>
           ))}
-        </ul>
-      )}
+        </ToggleGroup>
+        <FieldDescription aria-live="polite">
+          {allow
+            ? tokens.length
+              ? `${who} pays with ${quoteSymbol} and can buy only the tokens listed here.`
+              : `Add a token ${who} can buy before saving. ${quoteSymbol} is the payment token.`
+            : tokens.length
+              ? `${who} can buy any token Typhoon can price except the ones listed here.`
+              : `No tokens are blocked. ${who} can buy any token Typhoon can price.`}
+        </FieldDescription>
+        {(tokens.length > 0 || (allow && quote !== undefined)) && (
+          <ul className="flex flex-wrap gap-2 pt-1" aria-label={allow ? "Trading tokens" : "Blocked tokens"}>
+            {allow && quote !== undefined && (
+              <li className="flex items-center gap-1.5 rounded-lg border border-dashed border-input px-2.5 py-1 text-sm">
+                <LockKeyholeIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                <span className="font-medium">{quoteSymbol}</span>
+                <span className="text-xs text-muted-foreground">Payment</span>
+              </li>
+            )}
+            {tokens.map((a) => (
+              <li key={a} className="flex items-center rounded-lg border bg-muted/50 pl-2.5 text-sm">
+                <span className="font-medium">{t.tokenName(a)}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Remove ${t.tokenName(a)}`}
+                  onClick={() => t.updateDraft((x) => void (x.trading!.tokens = x.trading!.tokens.filter((b) => b !== a)))}
+                >
+                  <XIcon className="size-3.5 text-muted-foreground" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!defaults ? (
+          <FieldDescription role="status">Checking 24h trading volume…</FieldDescription>
+        ) : defaults.source !== "manual" && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span>
+              Defaults use the {allow ? "highest" : "lowest"} 24h trading volume on Starknet · AVNU
+              {defaults.source === "snapshot" && " · Dec 23, 2026 snapshot"}
+            </span>
+            {!usingDefaults && (
+              <Button variant="link" type="button" size="xs" className="px-0 underline"
+                onClick={() => t.updateDraft((x) => void (x.trading!.tokens = [...defaults[tr.list]]))}>
+                Restore defaults
+              </Button>
+            )}
+          </div>
+        )}
+      </Field>
       <AddToken
         id="trading-add-token"
         who={who}
@@ -197,6 +235,17 @@ export function TradingRulesTab() {
   const d = t.session.draft
   const tr = d.trading
   const who = t.vaultLabel
+  const mainnet = t.settings.chainId === "SN_MAIN"
+  const [ranking, setRanking] = useState<TokenDefaults>()
+  useEffect(() => {
+    if (!mainnet) return
+    const controller = new AbortController()
+    void loadTradingDefaults(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setRanking(result)
+    })
+    return () => controller.abort()
+  }, [mainnet])
+  const defaults = mainnet ? ranking : manualDefaults
   const swaps = networkProtocols(t.settings.chainId, t.settings.registry)
     .available.filter((p) => p.id === "avnu" || p.id === "ekubo")
     .map((p) => `0x${p.adapter.toString(16)}`)
@@ -219,9 +268,14 @@ export function TradingRulesTab() {
             <Switch
               id="trading-on"
               checked={Boolean(tr)}
-              onCheckedChange={(on) => t.updateDraft((x) => (on ? turnOnTrading(x, swaps) : void delete x.trading))}
+              disabled={!tr && !defaults}
+              onCheckedChange={(on) => {
+                if (!on) t.updateDraft((x) => void delete x.trading)
+                else if (defaults) t.updateDraft((x) => turnOnTrading(x, swaps, defaults))
+              }}
             />
           </Field>
+          {!tr && !defaults && <FieldDescription role="status">Checking 24h trading volume…</FieldDescription>}
           {tr && others > 0 && (
             <Alert variant="warning">
               <TriangleAlertIcon />
@@ -243,7 +297,7 @@ export function TradingRulesTab() {
       {tr && (
         <>
           <Section id="trading-tokens" title="Tokens">
-            <TokenList />
+            <TokenList defaults={defaults} />
           </Section>
           <Section
             id="trading-approval"

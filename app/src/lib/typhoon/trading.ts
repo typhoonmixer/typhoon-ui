@@ -16,6 +16,8 @@ import { formatUnits, parseUnits } from "../units.ts"
 export interface TradingDraft {
   /** The tokens on the list, as addresses. */
   tokens: string[]
+  /** Inactive list in this editor only. Never serialized into the on-chain rules. */
+  otherTokens?: string[]
   /** "allow": it may buy only these. "block": it may buy anything but these. */
   list: "allow" | "block"
   /** It may only trade: no payments, withdrawals or transfers out. */

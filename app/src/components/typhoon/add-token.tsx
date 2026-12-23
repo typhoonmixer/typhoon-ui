@@ -219,7 +219,7 @@ export function AddToken({
             aria-activedescendant={shown && active >= 0 ? `${id}-opt-${active}` : undefined}
             aria-describedby={`${id}-hint`}
             value={q}
-            placeholder="Search a token, or paste its address…"
+            placeholder="Search or paste address…"
             disabled={disabled}
             autoComplete="off"
             spellCheck={false}
