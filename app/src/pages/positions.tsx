@@ -735,7 +735,7 @@ export function PositionsPage() {
     <div className="flex flex-col">
       <PageHeader
         title={named ? t.vaultLabel + "’s DeFi positions" : "DeFi positions"}
-        description="Where your agent’s money is working in DeFi apps: lending, staking, yield, loans, options and more. Swaps don’t leave a position, so they show in the history instead."
+        description={<>Review assets in DeFi apps. For swaps, see <a href="#/history" className="font-medium text-signal underline underline-offset-4">transaction history</a>.</>}
       />
       <RequireVault>
         <Positions />

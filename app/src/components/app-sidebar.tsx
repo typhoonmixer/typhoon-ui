@@ -5,6 +5,7 @@ import {
   CoinsIcon,
   CreditCardIcon,
   LayersIcon,
+  HistoryIcon,
   LayoutGridIcon,
   type LucideIcon,
   ShieldCheckIcon,
@@ -43,6 +44,7 @@ export const NAV: {
   { page: "agents", title: "Agents", icon: BotIcon, group: "console" },
   { page: "guardrails", title: "Guardrails", icon: ShieldCheckIcon, group: "agent" },
   { page: "funding", title: "Funding", icon: CoinsIcon, group: "agent" },
+  { page: "history", title: "History", icon: HistoryIcon, group: "agent" },
   { page: "positions", title: "DeFi positions", icon: LayersIcon, group: "agent" },
   { page: "spending", title: "Real-world spending", icon: CreditCardIcon, group: "agent" },
   { page: "trading", title: "Trading", icon: CandlestickChartIcon, group: "agent" },
@@ -56,6 +58,7 @@ export const PAGE_TITLES: Record<Page, string> = {
   vault: "Add an agent",
   guardrails: "Guardrails",
   funding: "Funding",
+  history: "History",
   positions: "DeFi positions",
   spending: "Real-world spending",
   trading: "Trading",
@@ -82,7 +85,7 @@ function NavGroup({
         <SidebarGroupLabel className="h-7 gap-2 px-2 text-xs font-medium text-faint">{label}</SidebarGroupLabel>
       )}
       <SidebarGroupContent>
-        <SidebarMenu className="gap-0.5">
+        <SidebarMenu className="gap-1">
           {items.map((item) => {
             const active = current === item.page || (item.page === "agents" && current === "vault")
             return (
@@ -91,7 +94,7 @@ function NavGroup({
                   asChild
                   isActive={active}
                   tooltip={item.title}
-                  className="h-8 gap-2.5 px-2 font-normal text-sidebar-foreground transition-colors data-[active=true]:font-medium [&>svg]:text-faint data-[active=true]:[&>svg]:text-signal"
+                  className="h-11 gap-3 rounded-lg px-3 font-medium text-sidebar-foreground transition-colors md:h-10 data-[active=true]:bg-signal/10 data-[active=true]:font-semibold data-[active=true]:text-signal [&>svg]:text-faint data-[active=true]:[&>svg]:text-signal"
                 >
                   <a
                     href={`#/${item.page}`}
@@ -166,19 +169,21 @@ function NetworkLine() {
 }
 
 export function AppSidebar({ current }: { current: Page }) {
+  const { setOpenMobile } = useSidebar()
   return (
     <Sidebar collapsible="icon" variant="sidebar" aria-label="Sidebar">
       <SidebarHeader className="h-14 justify-center border-b border-sidebar-border px-3">
         <a
           href="#/overview"
           aria-label="Typhoon overview"
+          onClick={() => setOpenMobile(false)}
           className="flex items-center gap-2.5 rounded-md px-1 text-sidebar-accent-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
           <Logo className="size-7" />
           <span className="heading text-[1.0625rem] leading-none group-data-[collapsible=icon]:hidden">Typhoon</span>
         </a>
       </SidebarHeader>
-      <SidebarContent className="gap-1 px-1 pt-3" role="navigation" aria-label="Main">
+      <SidebarContent className="gap-3 px-1 pt-3 group-data-[collapsible=icon]:px-0" role="navigation" aria-label="Main">
         <NavGroup items={NAV.filter((n) => n.group === "console")} current={current} />
         <NavGroup
           label={<AgentGroupLabel />}

@@ -5,7 +5,6 @@ import {
   LockKeyholeIcon,
   PauseIcon,
   PlayIcon,
-  RefreshCwIcon,
   RotateCwIcon,
   ShieldCheckIcon,
   TriangleAlertIcon,
@@ -25,6 +24,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import { VaultBalances } from "@/components/typhoon/vault-balances"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -119,66 +119,9 @@ export function TechnicalDetails({ rows, className }: { rows: [string, React.Rea
 /** What the agent holds privately, per token: its unspent STRK20 notes, read with its viewing key. */
 function Balance() {
   const t = useTyphoon()
-  const s = t.session
-  const name = t.vaultLabel
-  const rows = s.balances
-  const symbol = (token: bigint) => t.tokenName(`0x${token.toString(16)}`)
-  const amount = (b: { amount: bigint; decimals: number }) => formatAmount(formatUnits(b.amount, b.decimals))
-
-  let body: React.ReactNode
-  if (s.poolPublicKey === 0n) {
-    body = <Note>{name} turns on private payments by itself the first time it runs. Its balance shows here after that.</Note>
-  } else if (s.viewingKey === undefined) {
-    body = (
-      <p className="flex max-w-[60ch] items-start gap-2.5 text-sm leading-relaxed text-muted-foreground">
-        <LockKeyholeIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-        <span>Hidden because the signature was skipped when you connected.</span>
-        <Button variant="link" className="h-auto p-0 text-sm" onClick={() => void t.loadAgent()} disabled={t.busy.details}>
-          Show details
-        </Button>
-      </p>
-    )
-  } else if (s.balancesFailed) {
-    body = (
-      <div className="flex flex-wrap items-center gap-3">
-        <Note tone="warning">We couldn’t read {name}’s balance. Check your connection and try again.</Note>
-        <Button variant="outline" size="sm" onClick={() => void t.refresh()}>
-          <RefreshCwIcon data-icon="inline-start" />
-          Try again
-        </Button>
-      </div>
-    )
-  } else if (rows === undefined) {
-    body = (
-      <div role="status" className="flex flex-col gap-2">
-        <span className="sr-only">Reading {name}’s balance…</span>
-        <Skeleton className="h-10 w-48" />
-        <Skeleton className="h-3 w-32" />
-      </div>
-    )
-  } else if (rows.length === 0) {
-    body = <p className="text-sm leading-relaxed text-muted-foreground">No funds yet. Add some so {name} can pay.</p>
-  } else {
-    // Every token the same way: amount, then its symbol, most held first.
-    body = (
-      <ul className="flex flex-col gap-2" data-testid="balance-rows">
-        {rows.map((b) => (
-          <li key={b.token.toString()} className="num heading text-[2rem] leading-10">
-            {amount(b)}
-            <span className="ml-1.5 text-base font-medium text-muted-foreground">{symbol(b.token)}</span>
-          </li>
-        ))}
-      </ul>
-    )
-  }
-
   return (
-    <SettingCard
-      id="balance"
-      title="Balance"
-      description={`What ${name} can spend, within its guardrails. Only you and ${name} can see it.`}
-    >
-      {body}
+    <SettingCard id="balance" title="Vault" description={`Funds available to ${t.vaultLabel}, subject to its guardrails.`}>
+      <VaultBalances />
     </SettingCard>
   )
 }

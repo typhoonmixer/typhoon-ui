@@ -1,5 +1,11 @@
 import {
   ArrowUpRightIcon,
+  ArrowRightIcon,
+  HistoryIcon,
+  BlocksIcon,
+  CreditCardIcon,
+  CandlestickChartIcon,
+  LockKeyholeIcon,
   RefreshCwIcon,
   BotIcon,
   CheckIcon,
@@ -22,12 +28,15 @@ import {
 import * as React from "react"
 import { toast } from "sonner"
 
+import { GuardrailPreview } from "@/components/typhoon/guardrail-preview"
+import { VaultBalances } from "@/components/typhoon/vault-balances"
+import { WalletBanner } from "@/components/typhoon/wallet-banner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentAvatar } from "@/components/typhoon/agent-avatar"
-import { PageSkeleton, UnsupportedNetwork } from "@/components/typhoon/gate"
+import { LockedEmpty, PageSkeleton, UnsupportedNetwork } from "@/components/typhoon/gate"
 import { PageHeader } from "@/components/typhoon/layout"
 import { RefreshButton } from "@/components/typhoon/refresh-button"
 import { StatusAlert } from "@/components/typhoon/status-alert"
@@ -35,8 +44,7 @@ import { StatusDial } from "@/components/typhoon/storm"
 import { useSwitchAgent } from "@/components/typhoon/agent-switch"
 import { agentStatus, fleetLine } from "@/lib/agents"
 import { hrefOf } from "@/lib/router"
-import { formatAmount, hex, short } from "@/lib/typhoon/format"
-import { formatUnits } from "@/lib/units"
+import { hex, short } from "@/lib/typhoon/format"
 import { useTyphoon, type ActivityEntry } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
@@ -193,80 +201,10 @@ function Checklist({ steps, title = "Get started" }: { steps: Step[]; title?: st
  * Disconnected: what Typhoon does, shown rather than told, and how to start.
  * -------------------------------------------------------------------------------------------- */
 
-const EXAMPLE_FEED: { what: string; amount: string; ok: boolean; why?: string }[] = [
-  { what: "Language model API", amount: "$12.40", ok: true },
-  { what: "Weather data", amount: "$3.10", ok: true },
-  { what: "Unknown wallet", amount: "$480.00", ok: false, why: "not on its list of wallets" },
-  { what: "Flight search", amount: "$25.00", ok: true },
-]
-
-/** An illustration of guardrails at work: four payment attempts, one refused. Not live data. */
-function ExampleFeed() {
-  return (
-    <figure
-      className="surface shadow-float relative w-full overflow-hidden"
-      aria-label="Example: an agent’s payments checked against its guardrails"
-    >
-      <div className="flex items-center justify-between gap-3 border-b px-5 py-4">
-        <span className="flex min-w-0 items-center gap-3">
-          <AgentAvatar index={0} label="Research agent" size="md" />
-          <span className="flex min-w-0 flex-col leading-tight">
-            <span className="truncate text-sm font-semibold">Research agent</span>
-            <span className="text-xs text-muted-foreground">Payments today</span>
-          </span>
-        </span>
-        <span className="rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">Example</span>
-      </div>
-      <ul className="flex flex-col py-1">
-        {EXAMPLE_FEED.map((p) => (
-          <li
-            key={p.what}
-            className={cn(
-              "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-5 py-2.5",
-              !p.ok && "bg-destructive/[0.06]"
-            )}
-          >
-            {p.ok ? (
-              <CircleCheckIcon className="size-[1.125rem] text-success" aria-label="Paid" />
-            ) : (
-              <CircleXIcon className="size-[1.125rem] text-destructive" aria-label="Refused" />
-            )}
-            <span className="flex min-w-0 flex-col leading-tight">
-              <span className="truncate text-sm font-medium">{p.what}</span>
-              <span className={cn("text-xs", p.ok ? "text-muted-foreground" : "text-destructive")}>
-                {p.ok ? "Paid" : `Refused: ${p.why}`}
-              </span>
-            </span>
-            <span
-              className={cn(
-                "num text-sm font-medium",
-                !p.ok && "text-muted-foreground line-through decoration-destructive/60"
-              )}
-            >
-              {p.amount}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <figcaption className="flex flex-col gap-2 border-t px-5 py-4">
-        <span className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
-          <span>Daily limit</span>
-          <span className="num">
-            <span className="font-medium text-foreground">$40.50</span> of $250
-          </span>
-        </span>
-        <span className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-          <span className="block h-full w-[16.2%] rounded-full bg-success" />
-        </span>
-      </figcaption>
-    </figure>
-  )
-}
-
-const HOW_IT_WORKS: [string, string][] = [
-  ["Add an agent", "Each agent gets its own account. Only your wallet controls it."],
-  ["Set its guardrails", "How much it can spend, how often, and who it can pay. Change them any time."],
-  ["Connect your agent", "Tell it “install the skill typhoon-agentic-wallet from skills.sh”. It takes care of the rest."],
+const HOW_IT_WORKS = [
+  ["Create an agent", "Give it a separate vault controlled by your wallet."],
+  ["Set guardrails", "Choose a budget, trusted recipients, apps and approval limits."],
+  ["Connect and fund", "Share the setup file with your agent and add funds when you’re ready."],
 ]
 
 const WHO_SEES: { who: string; rules: [boolean, string]; money: [boolean, string] }[] = [
@@ -291,56 +229,50 @@ function Access({ value: [ok, text] }: { value: [boolean, string] }) {
 function Intro() {
   const t = useTyphoon()
   return (
-    <div className="flex flex-col gap-16 pb-6 lg:gap-20">
-      <section className="relative grid items-center gap-10 pt-2 @4xl/main:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] @4xl/main:gap-14 lg:pt-8">
-        <div className="bg-grid pointer-events-none absolute -inset-x-8 -inset-y-10 opacity-70" aria-hidden />
-        <div className="relative flex flex-col gap-6">
-          <h1 className="display max-w-[15ch] text-[2.5rem] leading-[1.05] sm:text-[3.25rem]">
-            Let your AI agent pay, only within the limits you set.
-          </h1>
-          <p className="max-w-[46ch] text-[1.0625rem] leading-relaxed text-muted-foreground">
-            Give your agent its own account with guardrails you control. It can pay for what it needs, and nothing more.
+    <div className="flex flex-col gap-6">
+      <WalletBanner>
+        <span className="flex items-center gap-2 text-sm font-medium text-blue-100">
+          <LockKeyholeIcon className="size-4" aria-hidden /> Typhoon on Starknet
+        </span>
+        <div>
+          <h1 className="display text-3xl leading-tight sm:text-[2.375rem]">Your private agent wallets</h1>
+          <p className="mt-2 max-w-[48ch] text-[0.9375rem] leading-relaxed text-blue-100">
+            Connect your wallet to see balances, review transactions and control what each AI agent can do.
           </p>
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <Button size="lg" onClick={() => void t.connectWallet()} disabled={t.busy.connect}>
-              {t.busy.connect ? <Spinner data-icon="inline-start" /> : <WalletIcon data-icon="inline-start" />}
-              Connect wallet to start
-            </Button>
-            <Button size="lg" variant="ghost" asChild>
-              <a href={hrefOf("developer")}>
-                How to connect your agent
-              </a>
-            </Button>
-          </div>
-          <StatusAlert status={t.status.connect} />
         </div>
-        <div className="relative">
-          <ExampleFeed />
-        </div>
-      </section>
-
-      <section aria-labelledby="how-title" className="flex flex-col gap-6">
-        <h2 id="how-title" className="heading text-xl leading-7">
-          How it works
-        </h2>
-        <ol className="grid gap-px overflow-hidden rounded-xl bg-border shadow-[0_0_0_1px_var(--border)] sm:grid-cols-3">
-          {HOW_IT_WORKS.map(([title, body], i) => (
-            <li key={title} className="flex flex-col gap-2 bg-card p-6">
-              <span className="num text-[0.8125rem] font-medium text-faint">Step {i + 1}</span>
-              <h3 className="heading text-base leading-6">{title}</h3>
-              <p className="text-sm leading-relaxed text-muted-foreground">{body}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
-
+        <Button size="lg" className="h-11 self-start rounded-full bg-white px-5 font-semibold text-slate-950 hover:bg-blue-50" onClick={() => void t.connectWallet()} disabled={t.busy.connect}>
+          {t.busy.connect ? <Spinner /> : <WalletIcon />}
+          Connect wallet
+        </Button>
+      </WalletBanner>
+      {t.status.connect && <StatusAlert status={t.status.connect} />}
+      <div className="grid items-stretch gap-5 @4xl/main:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <GuardrailPreview />
+        <section aria-labelledby="how-title" className="surface flex flex-col p-5 sm:p-6">
+          <h2 id="how-title" className="heading text-lg">Set up your first agent</h2>
+          <ol className="my-5 flex flex-1 flex-col justify-between gap-4">
+            {HOW_IT_WORKS.map(([title, body], i) => (
+              <li key={title} className="flex gap-3">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-signal/10 text-sm font-semibold text-signal">{i + 1}</span>
+                <div>
+                  <h3 className="text-sm font-semibold">{title}</h3>
+                  <p className="mt-0.5 text-[0.8125rem] leading-5 text-muted-foreground">{body}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+          <a className="inline-flex min-h-9 items-center gap-2 self-start text-sm font-semibold text-signal hover:underline" href={hrefOf("developer")}>
+            Open setup guide <ArrowRightIcon className="size-4" aria-hidden />
+          </a>
+        </section>
+      </div>
       <section aria-labelledby="who-title" className="grid gap-6 @4xl/main:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] @4xl/main:gap-14">
         <div className="flex flex-col gap-2">
           <h2 id="who-title" className="heading text-xl leading-7">
             Who can see what
           </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Your agent’s rules and money stay private. Only your wallet can change them.
+            Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient.
           </p>
         </div>
         <ul className="surface flex flex-col sm:hidden">
@@ -431,7 +363,7 @@ function Activity({ entries }: { entries: ActivityEntry[] }) {
   const t = useTyphoon()
   return (
     <section className="surface flex min-w-0 flex-col overflow-hidden" aria-labelledby="activity-title">
-      <SectionHead id="activity-title" title="Recent activity" note="What you did in this browser tab" />
+      <SectionHead id="activity-title" title="Your activity" note="Wallet actions in this tab" />
       {entries.length === 0 ? (
         <div className="mx-5 mb-5 flex min-h-36 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-6 py-8 text-center">
           <p className="text-sm font-medium">Nothing yet</p>
@@ -592,46 +524,13 @@ function AllAgents() {
   )
 }
 
-type Tone = "success" | "warning" | "danger" | "muted"
+const destinations = [
+  { page: "history", icon: HistoryIcon, label: "History" },
+  { page: "positions", icon: BlocksIcon, label: "DeFi positions" },
+  { page: "spending", icon: CreditCardIcon, label: "Real-world spending" },
+  { page: "trading", icon: CandlestickChartIcon, label: "Trading" },
+] as const
 
-const DOT: Record<Tone, string> = {
-  success: "bg-success",
-  warning: "bg-warning",
-  danger: "bg-destructive",
-  muted: "bg-faint",
-}
-
-/** One fact about the selected agent: a label, its value with a status dot, and a hint. */
-function Fact({
-  label,
-  value,
-  hint,
-  tone = "muted",
-}: {
-  label: string
-  value: React.ReactNode
-  hint: React.ReactNode
-  tone?: Tone
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1 bg-card px-4 py-4 sm:px-6">
-      <dt className="text-[0.8125rem] text-muted-foreground">{label}</dt>
-      <dd
-        className={cn(
-          "flex items-center gap-2 text-[0.9375rem] font-semibold",
-          tone === "warning" && "text-warning",
-          tone === "danger" && "text-destructive"
-        )}
-      >
-        <span className={cn("size-2 shrink-0 rounded-full", DOT[tone])} aria-hidden />
-        <span className="num truncate">{value}</span>
-      </dd>
-      <dd className="text-xs leading-relaxed text-muted-foreground">{hint}</dd>
-    </div>
-  )
-}
-
-/** The selected agent, at a glance: its state as a dial, what to do next, and four facts. */
 function AgentStatusPanel() {
   const t = useTyphoon()
   const s = t.session
@@ -640,28 +539,18 @@ function AgentStatusPanel() {
   const paused = info.paused
   const noAgent = info.agentPublicKey === 0n
   const guarded = Boolean(s.version)
-  const privateOn = s.poolPublicKey !== undefined && s.poolPublicKey !== 0n
-  // The agent's private balance, every token the same way, most held first (once its keys are open).
-  const balance = s.balancesFailed
-    ? "Couldn’t read"
-    : s.balances === undefined
-      ? undefined
-      : s.balances.length > 0
-        ? s.balances
-            .map((b) => `${formatAmount(formatUnits(b.amount, b.decimals))}\u00a0${t.tokenName(`0x${b.token.toString(16)}`)}`)
-            .join(" · ")
-        : "0"
-  // Typhoon itself has stopped every agent's payments (the banner above says so): never "Allowed".
+  // Reflect registry-wide pauses as well as the selected agent’s state.
   const halted = Boolean(s.registryState?.agentsPaused)
+  const tradingOnly = s.trading?.view.rules.noWithdrawals
 
-  type State = { tone: Tone; icon: LucideIcon; title: string; lede: string; live?: boolean }
+  type State = { tone: "success" | "warning"; icon: LucideIcon; title: string; lede: string }
   const state = ((): State => {
     if (!guarded)
       return {
         tone: "warning",
         icon: ShieldAlertIcon,
         title: "Can’t pay yet",
-        lede: "Set its guardrails: how much it can spend and who it can pay. Until then, every payment is refused.",
+        lede: "Set guardrails before this agent can move funds.",
       }
     if (halted)
       return {
@@ -684,25 +573,19 @@ function AgentStatusPanel() {
         title: "No access key",
         lede: "Its key was removed. Create a new one to let it pay again.",
       }
+    if (s.limits?.blockedBy === "TY_AGENT_EXPIRED")
+      return { tone: "warning", icon: ShieldAlertIcon, title: "Guardrails expired", lede: "Update the end date to allow payments again." }
+    if (s.limits?.blockedBy === "TY_RATE_LIMIT_EXCEEDED")
+      return { tone: "warning", icon: ShieldAlertIcon, title: "Payment limit reached", lede: "No more payments until the next period." }
+    if (tradingOnly)
+      return { tone: "success", icon: ShieldCheckIcon, title: "Trading only", lede: "Transfers, withdrawals and purchases are disabled." }
     return {
       tone: "success",
       icon: ShieldCheckIcon,
-      title: "Active and protected",
-      lede: "Every payment it makes is checked against your guardrails before it goes through.",
-      live: true,
+      title: "Guardrails set",
+      lede: "Typhoon checks each transaction against your saved rules.",
     }
   })()
-  // The Payments fact, worded like the panel's state.
-  const [payValue, payHint] = !guarded
-    ? ["Refused", "Until guardrails are set"]
-    : halted
-      ? ["Paused by Typhoon", "Until Typhoon lifts it"]
-      : paused
-        ? ["Paused", "Resume to allow them"]
-        : noAgent
-          ? ["No access key", "Create one on Agents"]
-          : ["Allowed", "Each one checked first"]
-
   const copyAddress = () =>
     void navigator.clipboard.writeText(hex(s.vault!)).then(
       () => toast.success(`${name}’s address copied`),
@@ -713,41 +596,43 @@ function AgentStatusPanel() {
   const busy = t.busy.controls
 
   return (
-    <section className="surface @container overflow-hidden" aria-labelledby="agent-state-title">
-      <div className="grid gap-6 p-5 @lg:grid-cols-[auto_minmax(0,1fr)] @lg:items-center @lg:gap-x-7 @lg:gap-y-5 @lg:p-7 @4xl:grid-cols-[auto_minmax(0,1fr)_15.5rem]">
-        <StatusDial
-          tone={state.tone}
-          live={state.live}
-          className="size-24 @lg:row-span-2 @lg:size-28 @4xl:row-span-1"
-        >
-          <Icon className="size-6" aria-hidden />
-        </StatusDial>
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <AgentAvatar index={s.vaultIndex ?? 0} label={name} size="xs" />
-            <span className="truncate font-medium text-foreground">{name}</span>
+    <section className="flex flex-col gap-4" aria-labelledby="agent-state-title">
+      <div className="surface overflow-hidden">
+        <WalletBanner>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <AgentAvatar index={s.vaultIndex ?? 0} label={name} size="md" className="bg-white/15 text-white ring-white/30" />
+            <h2 id="agent-state-title" className="min-w-0 text-xl font-semibold wrap-anywhere">{name}</h2>
             <Tooltip>
               <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={copyAddress}
-                  className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  translate="no"
-                >
-                  <span className="sr-only">Copy address</span>
-                  {short(s.vault!)}
-                  <CopyIcon className="size-3" aria-hidden />
+                <button type="button" onClick={copyAddress}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 font-mono text-xs text-blue-100 hover:bg-white/10 focus-visible:ring-2" translate="no">
+                  <span className="sr-only">Copy agent address</span>
+                  {short(s.vault!)} <CopyIcon className="size-3.5" aria-hidden />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Copy address</TooltipContent>
+              <TooltipContent>Copy agent address</TooltipContent>
             </Tooltip>
           </div>
-          <h2 id="agent-state-title" className="display text-[1.75rem] leading-9 sm:text-[2rem] sm:leading-10">
-            {state.title}
-          </h2>
-          <p className="max-w-[54ch] text-[0.9375rem] leading-relaxed text-muted-foreground">{state.lede}</p>
-        </div>
-        <div className="flex flex-col gap-2 @lg:flex-row @lg:flex-wrap @4xl:col-start-3 @4xl:row-start-1 @4xl:flex-col">
+          <VaultBalances banner />
+          <div className="flex flex-wrap gap-2 max-[370px]:[&_a]:px-2.5 max-[370px]:[&_svg]:hidden">
+            <Button asChild className="h-10 rounded-full bg-white text-slate-950 hover:bg-blue-50">
+              <a href={hrefOf("funding")}><CoinsIcon />Add funds</a>
+            </Button>
+            {guarded && (
+              <Button asChild variant="ghost" className="h-10 rounded-full bg-white/10 text-white hover:bg-white/20 hover:text-white">
+                <a href={hrefOf("guardrails")}><ShieldCheckIcon />Guardrails</a>
+              </Button>
+            )}
+          </div>
+        </WalletBanner>
+        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-7">
+          <div className="flex min-w-0 flex-1 basis-60 items-start gap-3">
+            <Icon className={cn("mt-0.5 size-5 shrink-0", state.tone === "success" ? "text-success" : "text-warning")} aria-hidden />
+            <div>
+              <p className="text-sm font-semibold">{state.title}</p>
+              <p className="text-[0.8125rem] leading-5 text-muted-foreground">{state.lede}</p>
+            </div>
+          </div>
           {!guarded ? (
             <Button asChild>
               <a href={hrefOf("guardrails")}>
@@ -773,63 +658,33 @@ function AgentStatusPanel() {
               Pause payments
             </Button>
           )}
-          <div className="flex gap-2">
-            {guarded && (
-              <Button variant="outline" className="flex-1 @lg:flex-none @4xl:flex-1" asChild>
-                <a href={hrefOf("guardrails")}>
-                  Guardrails
-                </a>
-              </Button>
-            )}
-            <Button variant="outline" className="flex-1 @lg:flex-none @4xl:flex-1" asChild>
-              <a href={hrefOf("funding")}>
-                Add funds
-              </a>
-            </Button>
-          </div>
         </div>
+        {guarded && s.limits && (
+          <dl className="grid gap-3 border-t bg-muted/30 px-5 py-4 text-sm sm:px-7 @xl/main:grid-cols-3">
+            {[
+              ["Transactions this period", s.limits.maxPaymentsPerWindow
+                ? `${s.limits.paymentsThisWindow} of ${s.limits.maxPaymentsPerWindow}`
+                : `${s.limits.paymentsThisWindow} · No count limit`],
+              ["Wallet recipients", tradingOnly ? "Trading only" : s.limits.recipients
+                ? `${s.limits.recipients.length} on your list`
+                : "Any wallet"],
+              ["Public withdrawals", !tradingOnly && s.limits.allowWithdraw ? "Enabled" : "Disabled"],
+            ].map(([label, value]) => (
+              <div key={label} className="flex flex-wrap justify-between gap-x-2 @xl/main:flex-col">
+                <dt className="text-[0.8125rem] text-muted-foreground">{label}</dt>
+                <dd className="font-medium">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </div>
-      <dl className="grid grid-cols-1 gap-px border-t bg-border @lg:grid-cols-3">
-        <Fact
-          label="Guardrails"
-          tone={guarded ? "success" : "warning"}
-          value={guarded ? "Set" : "Not set"}
-          hint={
-            guarded
-              ? `Saved ${s.version!.toString()} ${s.version === 1n ? "time" : "times"}`
-              : "Payments are refused until set"
-          }
-        />
-        <Fact
-          label="Payments"
-          tone={state.tone === "success" ? "success" : "warning"}
-          value={payValue}
-          hint={payHint}
-        />
-        <Fact
-          label="Balance"
-          tone={!privateOn ? "warning" : balance === undefined ? "muted" : "success"}
-          value={!privateOn ? "Not on yet" : balance ?? (s.viewingKey === undefined ? "Hidden" : "Reading…")}
-          hint={
-            !privateOn ? (
-              `On after ${name}’s first run`
-            ) : s.viewingKey === undefined ? (
-              <button
-                type="button"
-                onClick={() => void t.loadAgent()}
-                disabled={t.busy.details}
-                className="rounded-sm font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
-              >
-                {t.busy.details ? "Waiting for your wallet…" : "Show details"}
-              </button>
-            ) : s.balances && s.balances.length > 1 ? (
-              `and ${s.balances.length - 1} more ${s.balances.length === 2 ? "token" : "tokens"}, hidden from others`
-            ) : (
-              "Hidden from others"
-            )
-          }
-        />
-      </dl>
+      <nav aria-label="Agent shortcuts" className="surface grid grid-cols-2 gap-px overflow-hidden bg-border @2xl/main:grid-cols-4">
+        {destinations.map(({ page, icon: Shortcut, label }) => (
+          <a key={page} href={hrefOf(page)} className="flex min-h-16 flex-col items-center justify-center gap-2 bg-card px-2 py-3 text-center text-[0.8125rem] font-medium transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @4xl/main:flex-row">
+            <Shortcut className="size-5 text-steel" aria-hidden />{label}
+          </a>
+        ))}
+      </nav>
     </section>
   )
 }
@@ -850,7 +705,7 @@ function Home() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        className="pb-1 lg:pb-3"
+        className="grid-cols-[minmax(0,1fr)_auto] pb-0 lg:pb-0 [&>div]:col-start-2 [&>div]:row-start-1"
         title="Overview"
         actions={<RefreshButton busy={refreshing} onClick={refresh} />}
       />
@@ -919,5 +774,6 @@ export function OverviewPage() {
         <PageSkeleton layout="overview" label="Loading your agents" />
       </div>
     )
+  if (t.locked) return <LockedEmpty />
   return <Home />
 }

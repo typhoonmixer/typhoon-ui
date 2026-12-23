@@ -1,4 +1,6 @@
 import { AppSidebar } from "@/components/app-sidebar"
+import { MobileNav } from "@/components/mobile-nav"
+import { HistoryPage } from "@/pages/agent-history"
 import { SiteHeader } from "@/components/site-header"
 import { AgentSwitchProvider } from "@/components/typhoon/agent-switch"
 import { RegistryNotice } from "@/components/typhoon/registry-notice"
@@ -31,6 +33,7 @@ const PAGES: Record<Page, () => React.ReactNode> = {
   vault: VaultPage,
   guardrails: GuardrailsPage,
   funding: FundingPage,
+  history: HistoryPage,
   positions: PositionsPage,
   spending: SpendingPage,
   trading: TradingPage,
@@ -62,11 +65,12 @@ export function App() {
             key={page}
             id="main"
             tabIndex={-1}
-            className="animate-rise outline-none @container/main mx-auto flex w-full max-w-6xl flex-1 flex-col overflow-x-clip px-4 py-8 sm:px-6 lg:px-10 lg:py-12"
+            className="animate-rise outline-none @container/main mx-auto flex w-full max-w-6xl flex-1 flex-col overflow-x-clip px-4 py-5 sm:px-6 lg:px-9 lg:py-8"
           >
             <RegistryNotice />
             <Current />
           </main>
+          <MobileNav current={page} />
         </SidebarInset>
       </SidebarProvider>
     </AgentSwitchProvider>

@@ -20,6 +20,7 @@ test("parsePage ignores a query string and a trailing hash fragment", () => {
   // The old Agent page is now part of Agents.
   assert.equal(parsePage("#/agent"), "agents")
   assert.equal(parsePage("#/agent?x=1"), "agents")
+  assert.equal(parsePage("#/history"), "history")
   assert.equal(parsePage("#/spending"), "spending")
   assert.equal(parsePage("#/missing"), "overview")
   assert.equal(parsePage("#agent"), "developer")

@@ -4,11 +4,16 @@ import {
   BlocksIcon,
   LockKeyholeIcon,
   RefreshCwIcon,
+  SearchIcon,
   SendIcon,
   WalletIcon,
 } from "lucide-react"
 import * as React from "react"
 
+import { RequireVault } from "@/components/typhoon/gate"
+import { PageHeader } from "@/components/typhoon/layout"
+import { Input } from "@/components/ui/input"
+import { matchesHistory } from "@/lib/history-search"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -45,7 +50,7 @@ function Amounts({ tx, sign }: { tx: AgentTx; sign: string }) {
   return (
     <span className="flex flex-col items-end">
       {tx.out.map((o) => (
-        <span key={o.token.toString()} className="num text-sm font-medium whitespace-nowrap">
+        <span key={o.token.toString()} className="text-right text-sm font-medium wrap-anywhere tabular-nums">
           {sign}
           {formatAmount(formatUnits(o.amount, o.decimals ?? 18))}{" "}
           <span className="text-muted-foreground">{t.tokenName(`0x${o.token.toString(16)}`)}</span>
@@ -79,12 +84,12 @@ function Row({ tx }: { tx: AgentTx }) {
     detail = "Inside STRK20, recipient hidden"
   }
   return (
-    <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b px-5 py-3.5 last:border-b-0">
-      <span className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground" aria-hidden>
+    <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,40%)] items-center gap-3 border-b px-4 py-3.5 last:border-b-0 sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,36%)] sm:px-5">
+      <span className="hidden size-9 items-center justify-center rounded-full bg-muted text-muted-foreground sm:flex" aria-hidden>
         <Icon className="size-4" />
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium">{title}</span>
+        <span className="text-sm font-medium wrap-anywhere">{title}</span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           {tx.time !== undefined ? (
             <time dateTime={new Date(tx.time * 1000).toISOString()} title={new Date(tx.time * 1000).toLocaleString()}>
@@ -116,14 +121,14 @@ function Row({ tx }: { tx: AgentTx }) {
   )
 }
 
-function List({ rows, empty }: { rows: AgentTx[]; empty: string }) {
+function List({ rows, empty, filtered }: { rows: AgentTx[]; empty: string; filtered: boolean }) {
   const t = useTyphoon()
   const all = t.session.history ?? []
   const more = all.length > 0 && all[all.length - 1].n > 1
   if (rows.length === 0 && !more)
     return (
       <div className="flex min-h-40 flex-col items-center justify-center gap-1.5 px-6 py-10 text-center">
-        <p className="text-sm font-medium">Nothing yet</p>
+        <p className="text-sm font-medium">{filtered ? "No matches" : "Nothing yet"}</p>
         <p className="max-w-[40ch] text-[0.8125rem] text-muted-foreground">{empty}</p>
       </div>
     )
@@ -154,6 +159,7 @@ function Body({ kind }: { kind: "transfers" | "apps" }) {
   const t = useTyphoon()
   const s = t.session
   const name = t.vaultLabel
+  const [query, setQuery] = React.useState("")
   if (s.viewingKey === undefined)
     return (
       <p className="flex items-start gap-2.5 px-5 py-6 text-sm leading-relaxed text-muted-foreground">
@@ -190,16 +196,50 @@ function Body({ kind }: { kind: "transfers" | "apps" }) {
         ))}
       </div>
     )
-  const rows = s.history.filter((tx) => (kind === "apps" ? tx.kind === "app" : tx.kind !== "app"))
+  const items = s.history.filter((tx) => (kind === "apps" ? tx.kind === "app" : tx.kind !== "app"))
+  const rows = items.filter((tx) => matchesHistory(tx, query, (id) => t.tokenName("0x" + id.toString(16)), protocolName))
+  const filtered = Boolean(query.trim())
   return (
-    <List
-      rows={rows}
-      empty={
-        kind === "apps"
-          ? `When ${name} swaps, lends or uses another app, it shows up here.`
-          : `When ${name} pays someone in STRK20 or makes a withdrawal, it shows up here.`
-      }
-    />
+    <>
+      {items.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/25 px-4 py-3 sm:px-5">
+          <label className="relative min-w-0 flex-1">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-faint" aria-hidden />
+            <Input
+              type="search"
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              aria-label="Search loaded transactions"
+              placeholder={kind === "apps" ? "App, token or hash" : "Token, address or hash"}
+              className="h-10 bg-card pl-9"
+            />
+          </label>
+          {filtered && <Button variant="ghost" size="sm" onClick={() => setQuery("")}>Clear</Button>}
+        </div>
+      )}
+      <span className="sr-only" role="status">{rows.length} loaded transactions shown</span>
+      <List
+        rows={rows}
+        filtered={filtered}
+        empty={filtered ? "No loaded transactions match this search." : kind === "apps"
+          ? `When ${name} uses a DeFi app, its activity appears here.`
+          : `Private payments and withdrawals by ${name} appear here.`}
+      />
+    </>
+  )
+}
+
+export function HistoryPage() {
+  const t = useTyphoon()
+  return (
+    <div>
+      <PageHeader title="Transaction history" description="Review agent transfers and DeFi transactions. Searches stay in this tab." />
+      <RequireVault>
+        <AgentHistory key={String(t.session.vault)} />
+      </RequireVault>
+    </div>
   )
 }
 
@@ -224,10 +264,10 @@ export function AgentHistory() {
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-5 pb-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 id="history-title" className="heading text-[1.0625rem] leading-6">
-            History
+            {t.vaultLabel}’s activity
           </h3>
           <p className="text-[0.8125rem] text-muted-foreground">
-            Everything {t.vaultLabel} did, read from Starknet in this tab. Only you and {t.vaultLabel} can see it.
+            Read from Starknet. Private payment recipients stay hidden.
           </p>
         </div>
         {s.history && (
@@ -238,7 +278,7 @@ export function AgentHistory() {
         )}
       </div>
       <Tabs value={tab} onValueChange={(v) => setTab(v as "transfers" | "apps")} className="gap-0">
-        <TabsList variant="line" aria-label="History" className="h-10 w-full justify-start gap-5 border-b px-5">
+        <TabsList variant="line" aria-label="History" className="h-10 w-full justify-start gap-2 border-b px-2 sm:gap-5 sm:px-5 [&_svg]:max-sm:hidden">
           <TabsTrigger value="transfers" className={trigger}>
             <ArrowLeftRightIcon />
             Transfers
@@ -251,10 +291,10 @@ export function AgentHistory() {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="transfers" className="outline-none">
-          <Body kind="transfers" />
+          <Body key={String(s.vault)} kind="transfers" />
         </TabsContent>
         <TabsContent value="apps" className="outline-none">
-          <Body kind="apps" />
+          <Body key={String(s.vault)} kind="apps" />
         </TabsContent>
       </Tabs>
     </section>

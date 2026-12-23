@@ -17,7 +17,7 @@ createRoot(document.getElementById("root")!).render(
       <TooltipProvider delayDuration={200}>
         <TyphoonProvider>
           <App />
-          <Toaster position="bottom-right" />
+          <Toaster position="bottom-right" mobileOffset={{ bottom: "calc(5rem + env(safe-area-inset-bottom))" }} />
         </TyphoonProvider>
         <Analytics />
       </TooltipProvider>

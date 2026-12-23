@@ -326,7 +326,9 @@ function Services() {
   const progress = useFundProgress(wallets, mainnet, nonce)
   if (!services.length)
     return (
-      <Section title="Nothing turned on" description={`${who} can’t buy anything in the real world yet.`}>
+      <Section title="No services shown" description={t.session.draftSaved
+        ? `${who} has no real-world services enabled. Choose a service and set its purchase limit to get started.`
+        : "Check the saved rules in Guardrails to see which services are enabled."}>
         <Button variant="outline" size="sm" asChild className="self-start">
           <a href="#/guardrails?tab=real-world">
             <ShieldCheckIcon data-icon="inline-start" />
@@ -384,9 +386,20 @@ export function SpendingPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Real-world spending"
-        description={`What ${t.connected && t.session.vault !== undefined ? t.vaultLabel : "your agent"} can buy for you in the real world with Laso, and the wallets it pays from.`}
+        description={`Review Laso services, wallets and purchase approvals for ${t.connected && t.session.vault !== undefined ? t.vaultLabel : "your agent"}.`}
+        actions={t.connected && t.session.vault !== undefined && (
+          <Button asChild variant="outline">
+            <a href="#/guardrails?tab=real-world"><ShieldCheckIcon />Manage services</a>
+          </Button>
+        )}
       />
       <RequireVault>
+        {t.session.draftDirty && (
+          <Alert variant="warning" className="mb-4">
+            <ShieldCheckIcon />
+            <AlertDescription>Services below reflect unsaved edits. Your agent still follows its last saved rules.</AlertDescription>
+          </Alert>
+        )}
         <Services />
       </RequireVault>
     </div>

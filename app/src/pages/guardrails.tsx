@@ -1392,8 +1392,8 @@ function PolicyRail() {
       <dl className="flex flex-col px-5 pb-2">
         {rows.map((r, i) => (
           <div key={i} className="flex items-start justify-between gap-4 border-b py-2.5 last:border-b-0">
-            <dt className="min-w-0 truncate pt-px text-[0.8125rem] text-muted-foreground">{r.label}</dt>
-            <dd className={cn("flex min-w-0 flex-col items-end text-right text-sm font-medium", r.warn && "text-warning")}>
+            <dt className="min-w-0 pt-px text-[0.8125rem] wrap-anywhere text-muted-foreground">{r.label}</dt>
+            <dd className={cn("flex min-w-0 flex-col items-end text-right text-sm font-medium wrap-anywhere", r.warn && "text-warning")}>
               <span className="flex items-center gap-1.5">
                 {r.warn && <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden />}
                 {r.value}
@@ -1406,7 +1406,7 @@ function PolicyRail() {
       <div className="flex flex-col gap-3 border-t bg-muted/35 px-5 py-4">
         <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground">
           <EyeOffIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          Saved scrambled, so only you and {t.vaultLabel} can read them.
+          Encrypted so only you and {t.vaultLabel} can read these rules.
         </p>
         <StatusAlert status={t.status.guardrails} />
         <Button size="lg" className="w-full" onClick={() => void t.saveGuardrails()} disabled={t.busy.guardrails}>
@@ -1425,18 +1425,24 @@ function MobileSaveBar() {
     (l) => l.tone === "warn"
   ).length
   return (
-    <div className="sticky bottom-0 z-10 -mx-4 flex items-center justify-between gap-3 border-t bg-background/90 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 @4xl/main:hidden">
-      <span className="text-xs text-muted-foreground">
+    <div className="mobile-save sticky bottom-0 z-10 -mx-4 flex items-center justify-between gap-3 border-t bg-background/90 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 @4xl/main:hidden">
+      <button type="button" className="min-h-10 text-left text-xs font-medium text-muted-foreground underline underline-offset-4"
+        onClick={() => {
+          const summary = document.getElementById("policy-summary")
+          summary?.focus({ preventScroll: true })
+          summary?.scrollIntoView({ block: "start" })
+        }}>
         {warn ? (
           <span className="text-warning">
             {warn} item{warn === 1 ? "" : "s"} to review
           </span>
         ) : (
-          "Ready to save"
+          "Review summary"
         )}
-      </span>
+      </button>
       <Button
         size="sm"
+        className="min-h-10"
         onClick={() => void t.saveGuardrails()}
         disabled={t.busy.guardrails}
       >
@@ -1498,21 +1504,21 @@ function Editor() {
     >
       <TabsList
         aria-label="Guardrails sections"
-        className="mb-6 h-10 w-fit gap-1 rounded-lg border bg-card p-1"
+        className="guardrail-tabs mb-5 border"
       >
-        <TabsTrigger value="general" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+        <TabsTrigger value="general">
           <CircleDollarSignIcon />
           Spending &amp; wallets
         </TabsTrigger>
-        <TabsTrigger value="defi" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+        <TabsTrigger value="defi">
           <BlocksIcon />
           Apps
         </TabsTrigger>
-        <TabsTrigger value="real-world" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+        <TabsTrigger value="real-world">
           <ShoppingBagIcon />
           Real-world
         </TabsTrigger>
-        <TabsTrigger value="trading" className="h-8 flex-none gap-2 rounded-md px-3.5 data-[state=active]:bg-muted data-[state=active]:shadow-sm">
+        <TabsTrigger value="trading">
           <CandlestickChartIcon />
           Trading
         </TabsTrigger>
@@ -1548,7 +1554,7 @@ function Editor() {
             <TradingRulesTab />
           </TabsContent>
         </div>
-        <div className="@4xl/main:sticky @4xl/main:top-20 @4xl/main:self-start">
+        <div id="policy-summary" tabIndex={-1} className="scroll-mt-4 rounded-xl focus-visible:ring-2 focus-visible:ring-ring @4xl/main:sticky @4xl/main:top-20 @4xl/main:self-start">
           <PolicyRail />
         </div>
         <MobileSaveBar />
@@ -1565,7 +1571,7 @@ export function GuardrailsPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Guardrails"
-        description={`What ${ready ? t.vaultLabel : "an agent"} can spend, who it can pay, which apps it can use, and how it trades. They hold even if the agent makes a mistake or is tricked by a prompt injection. Only your wallet can change them.`}
+        description={`Set spending limits, trusted wallets, app permissions, purchase approvals and trading rules for ${ready ? t.vaultLabel : "your agent"}.`}
         actions={
           ready &&
           (v ? (

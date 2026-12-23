@@ -83,7 +83,7 @@
 :root {
   color-scheme: light;
   --radius: 0.625rem;
-  --background: #f3f5f8;
+  --background: #f4f6fa;
   --foreground: #0f1a2c;
   --card: #ffffff;
   --card-foreground: #0f1a2c;
@@ -117,7 +117,7 @@
   --chart-5: #9aa9bd;
   --terminal: #0f1a2c;
   --terminal-foreground: #e7edf5;
-  --sidebar: #ebeff4;
+  --sidebar: #ffffff;
   --sidebar-foreground: #33445c;
   --sidebar-primary: #0f1a2c;
   --sidebar-primary-foreground: #f6f8fb;
@@ -332,4 +332,55 @@
   .animate-rise {
     animation: none;
   }
+}
+
+.wallet-banner {
+  background: radial-gradient(ellipse at 87% 110%, #36416d, transparent 58%),
+    linear-gradient(110deg, #0e1c32 10%, #17365a);
+  box-shadow: var(--shadow-panel);
+}
+
+/* Let all four categories stay visible in a narrow panel or on a phone. */
+.guardrail-tabs[data-slot="tabs-list"] {
+  display: grid;
+  width: 100%;
+  height: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+.guardrail-tabs [role="tab"] {
+  height: 100%;
+  min-height: 2.625rem;
+  padding: 0.375rem;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.25;
+  color: var(--muted-foreground);
+}
+.guardrail-tabs [role="tab"][data-state="active"] {
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--shadow-panel);
+}
+.guardrail-tabs [role="tab"][data-state="active"] svg {
+  color: var(--signal);
+}
+@container (width < 26rem) {
+  .guardrail-tabs [role="tab"] { font-size: 0.8125rem; }
+  .guardrail-tabs [role="tab"] svg { display: none; }
+}
+@container (width >= 34rem) {
+  .guardrail-tabs[data-slot="tabs-list"] { grid-template-columns: 1.6fr 1fr 1.2fr 1fr; }
+}
+
+@media (width < 48rem) {
+  html {
+    --phone-nav: calc(4rem + 1px + env(safe-area-inset-bottom));
+    scroll-padding-bottom: calc(var(--phone-nav) + 5rem);
+  }
+  #main { padding-bottom: calc(var(--phone-nav) + 1.5rem); }
+  .mobile-save { bottom: var(--phone-nav); }
 }

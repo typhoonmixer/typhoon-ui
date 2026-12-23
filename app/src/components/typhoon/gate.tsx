@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { hrefOf } from "@/lib/router"
 import { useTyphoon } from "@/lib/typhoon/store"
+import { StatusAlert } from "./status-alert"
 import { Panel } from "./layout"
 import { StatusDial } from "./storm"
 
@@ -40,37 +41,18 @@ function ListBones({ rows, avatar = false }: { rows: number; avatar?: boolean })
   )
 }
 
-/** The Overview's shape: the status panel with its four facts, then agents and activity. */
+/** Keep the wallet, shortcuts and lists in place while switching agents. */
 function OverviewBones() {
   return (
     <div className="flex flex-col gap-6">
-      <div className="surface @container overflow-hidden">
-        <div className="grid gap-6 p-5 @lg:grid-cols-[auto_minmax(0,1fr)] @lg:items-center @lg:gap-x-7 @lg:gap-y-5 @lg:p-7 @4xl:grid-cols-[auto_minmax(0,1fr)_15.5rem]">
-          <StatusDial tone="muted" className="size-24 animate-pulse opacity-60 motion-reduce:animate-none @lg:row-span-2 @lg:size-28 @4xl:row-span-1" />
-          <div className="flex min-w-0 flex-col gap-3">
-            <Skeleton className="h-4 w-44" />
-            <Skeleton className="h-8 w-64 max-w-full" />
-            <Skeleton className="h-3.5 w-full max-w-md" />
-            <Skeleton className="h-3.5 w-2/3 max-w-xs" />
-          </div>
-          <div className="flex flex-col gap-2 @lg:flex-row @4xl:col-start-3 @4xl:row-start-1 @4xl:flex-col">
-            <Skeleton className="h-9 w-full rounded-lg @lg:w-40 @4xl:w-full" />
-            <div className="flex gap-2">
-              <Skeleton className="h-9 flex-1 rounded-lg @lg:w-28 @lg:flex-none @4xl:flex-1" />
-              <Skeleton className="h-9 flex-1 rounded-lg @lg:w-28 @lg:flex-none @4xl:flex-1" />
-            </div>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-px border-t bg-border @lg:grid-cols-3">
-          {Array.from({ length: 3 }, (_, i) => (
-            <div key={i} className="flex flex-col gap-2 bg-card px-4 py-4 sm:px-6">
-              <Skeleton className="h-3 w-20" />
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-3 w-32" />
-            </div>
-          ))}
+      <div className="surface overflow-hidden">
+        <Skeleton className="h-64 w-full rounded-2xl" />
+        <div className="flex flex-col gap-2 p-5">
+          <Skeleton className="h-4 w-40" />
+          <Skeleton className="h-3 w-full max-w-md" />
         </div>
       </div>
+      <Skeleton className="h-16 w-full rounded-xl" />
       <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
         <ListBones rows={3} avatar />
         <ListBones rows={4} />
@@ -262,10 +244,13 @@ export function ConnectEmpty({
       }
       icon={<WalletIcon className="size-6 text-muted-foreground" aria-hidden />}
       action={
-        <Button onClick={() => void t.connectWallet()} disabled={t.busy.connect}>
-          {t.busy.connect ? <Spinner data-icon="inline-start" /> : <WalletIcon data-icon="inline-start" />}
-          Connect wallet
-        </Button>
+        <>
+          <Button size="lg" onClick={() => void t.connectWallet()} disabled={t.busy.connect}>
+            {t.busy.connect ? <Spinner data-icon="inline-start" /> : <WalletIcon data-icon="inline-start" />}
+            Connect wallet
+          </Button>
+          <StatusAlert status={t.status.connect} />
+        </>
       }
     />
   )

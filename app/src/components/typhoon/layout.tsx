@@ -20,7 +20,7 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 pb-7 sm:items-end lg:pb-9",
+        "grid grid-cols-1 items-center gap-x-4 gap-y-2 pb-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end lg:pb-6",
         className
       )}
     >
@@ -30,7 +30,7 @@ export function PageHeader({
       {actions && (
         <div
           className={cn(
-            "col-start-2 row-start-1 flex flex-wrap items-center justify-end gap-2",
+            "col-start-1 flex flex-wrap items-center gap-2 sm:col-start-2 sm:row-start-1 sm:justify-end",
             description && "sm:row-span-2"
           )}
         >
@@ -146,7 +146,7 @@ export function Figure({
   return (
     <div className={cn("flex min-w-0 flex-col gap-1", className)}>
       <span className="text-[0.8125rem] text-muted-foreground">{label}</span>
-      <span className="heading truncate text-2xl leading-8">{value}</span>
+      <span className="heading text-2xl leading-8 wrap-anywhere tabular-nums">{value}</span>
       {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
     </div>
   )
@@ -181,7 +181,7 @@ export function StatCard({
         {Icon && <Icon className={cn("size-4 shrink-0", dot)} aria-hidden />}
         {label}
       </span>
-      <span className="heading truncate text-2xl leading-8">{value}</span>
+      <span className="heading text-2xl leading-8 wrap-anywhere tabular-nums">{value}</span>
       {hint && <span className="text-xs leading-relaxed text-muted-foreground">{hint}</span>}
     </div>
   )

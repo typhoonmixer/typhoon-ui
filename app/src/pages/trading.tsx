@@ -310,14 +310,14 @@ function Board() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           icon={CoinsIcon}
-          label="Its money now"
+          label="Trading equity"
           value={money(v.equity)}
           hint={`${signed(result)} on the ${money(v.rules.bankUsd)} it trades with. Open gains count once sold.`}
           tone={result < 0n ? "warning" : "success"}
         />
         <StatCard
           icon={CandlestickChartIcon}
-          label="Today"
+          label="Today’s result"
           value={signed(v.dayResult)}
           hint={v.dayCap !== undefined ? `${money(v.dayCapLeft ?? 0n)} left before it asks you (limit ${money(v.dayCap)})` : "No daily loss limit"}
           tone={v.dayCapLeft === 0n ? "danger" : v.dayResult < 0n ? "warning" : "default"}
@@ -356,7 +356,7 @@ export function TradingPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Trading"
-        description={`How ${t.connected && t.session.vault !== undefined ? t.vaultLabel : "your agent"} is trading for you, and your controls to slow it down or stop it.`}
+        description={`Review positions, risk limits and trading controls for ${t.connected && t.session.vault !== undefined ? t.vaultLabel : "your agent"}.`}
       />
       <RequireVault>
         <Board />

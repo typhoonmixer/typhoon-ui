@@ -6,6 +6,7 @@ export const PAGES = [
   "vault",
   "guardrails",
   "funding",
+  "history",
   "positions",
   "spending",
   "trading",

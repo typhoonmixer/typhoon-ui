@@ -55,7 +55,7 @@ function ThemeToggle() {
 }
 
 /** Pages that act on one agent: the header names it and lets the owner switch. */
-const AGENT_PAGES: Page[] = ["guardrails", "funding", "positions", "spending"]
+const AGENT_PAGES: Page[] = ["guardrails", "funding", "positions", "spending", "trading", "history"]
 
 const crumb = "truncate text-sm text-muted-foreground"
 const sep = <span className="text-faint/70 select-none" aria-hidden>/</span>
