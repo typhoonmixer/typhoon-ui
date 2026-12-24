@@ -14,6 +14,7 @@ export const memoryBytes: () => number;
 export const proveCall: (a: number, b: number, c: any, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: any) => [number, number, number];
 export const proveFixture: (a: number, b: number, c: any, d: number, e: number, f: number, g: number, h: number, i: number, j: any) => [number, number, number];
 export const start: () => void;
+export const tellFailures: (a: number, b: number) => void;
 export const wbg_rayon_poolbuilder_build: (a: number) => void;
 export const wbg_rayon_poolbuilder_mainJS: (a: number) => any;
 export const wbg_rayon_poolbuilder_numThreads: (a: number) => number;

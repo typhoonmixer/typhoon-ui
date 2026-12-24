@@ -831,6 +831,22 @@ derive is never sent to a node as an `eth_call`. A transfer that fails after the
 WBNB in the owner's private balance; the next attempt sends it without depositing again. The
 owner's wallet pays gas only to wrap BNB and approve WBNB.
 
+What a proof costs the browser, measured on a private transfer (chain reads not included; every
+proof is byte-identical to the native prover's, so the on-chain verifier is the same):
+
+| Machine | Chrome | Firefox | WebKit |
+|---|---|---|---|
+| 16 threads | 13.8 s | 15.1 s | at most 8 threads |
+| 4 cores, 8 threads | 26.5 s | 30.2 s | 26.2 s (cores not limited) |
+| 2 cores, 4 threads | 48.9 s | | |
+| 4 slow cores | 45.6 s | | |
+
+It takes 170–220 CPU-seconds and 2.2 GB of memory. The chain is read in one request
+(registration: 1–2 s on the public node) or two (deposit, transfer), state proofs included: the
+prover runs the derive locally to learn what it reads, looking past checks that only fail for want
+of a value. Outside the program's own contracts, the node is asked only about accounts the derive
+itself reads.
+
 Public: the wallet's deposit (its address and the amount). Hidden: that the transfer went to the
 vault, and its amount. The vault's `shieldSettle` (an agent depositing public funds the vault
 holds) is the old path; the app no longer sends funds to the vault publicly.

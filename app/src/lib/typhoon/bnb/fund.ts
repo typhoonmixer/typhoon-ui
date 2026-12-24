@@ -33,15 +33,17 @@ import {
 } from "./veil/index.js"
 import type { Statement } from "./veil/prover/index.js"
 
-/** The node the prover reads state proofs from (eth_getProof), as the BNB skill does. It refuses
- *  batched calls, so the pool reads and hints go to the app's node (RPC_URL). */
+/** The node the prover reads state proofs from (eth_getProof), as the BNB skill does. It keeps a
+ *  block's state for under a minute and counts requests per second, so the pool reads and hints go
+ *  to the app's node (RPC_URL). */
 export const PROOF_RPC = "https://api.zan.top/bsc-testnet"
 
 export class BnbFundError extends Error {}
 
 // ---- The prover window ----
 
-type ProveJob = { rpcUrl: string; chainId: string; deployment: Record<string, unknown>; calldata: string; block: string; programHash: string }
+type ProveChain = { rpcUrl: string; deployment: { universe: string[]; extension: string[] } & Record<string, unknown> }
+type ProveJob = ProveChain & { chainId: string; calldata: string; block: string; programHash: string }
 type Out =
   | { type: "ready"; isolated: boolean }
   | { type: "log"; n: number; line: string }
@@ -49,6 +51,8 @@ type Out =
   | { type: "error"; n: number; message: string }
 
 export interface ProverWindow {
+  /** Lets the window fetch what every proof on this chain needs while the owner still signs. */
+  warm(chain: ProveChain): void
   prove(job: ProveJob): Promise<{ statement: Statement; envelope: string }>
   close(): void
 }
@@ -85,11 +89,14 @@ export function openProverWindow(base: string): ProverWindow {
           clearTimeout(timer)
           onReady = undefined
           if (isolated) resolve()
-          else reject(new BnbFundError("This browser can’t make the private proof. Use a recent Chrome, Edge, Brave or Firefox."))
+          else reject(new BnbFundError("This browser can’t make the private proof. Use a recent Chrome, Edge, Brave, Firefox or Safari."))
         }
       })
   ready.catch(() => {})
   return {
+    warm(chain) {
+      ready.then(() => channel.postMessage({ type: "warm", chain }), () => {})
+    },
     async prove(job) {
       await ready
       const k = ++n
@@ -145,6 +152,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
     if (!p.stillSelected()) throw new BnbFundError("The agent or wallet changed. Nothing more was sent.")
   }
   p.onStep({ step: "preparing" })
+  p.prover.warm(proveChain(vault))
   const reader = await PoolReader.at(rpc, POOL)
   const key = await reader.viewingPublicKey(BigInt(owner))
   if (key !== 0n && key !== publicViewingKey(k))
@@ -239,26 +247,42 @@ const RELAY_ACTION = {
   private_transfer: "owner_private_transfer",
 } as const
 
+/** Where the owner's derives are proved. Typhoon's pool proves under its compute program: the Veil
+ *  universe, then the registry and a vault (every vault runs the same code), as the BNB skill's
+ *  prover manifest. */
+const proveChain = (vault: string): ProveChain => ({
+  rpcUrl: PROOF_RPC,
+  deployment: {
+    chain_id: Number(CHAIN_ID),
+    pool: POOL.toLowerCase(),
+    universe: deployment.universe,
+    extension: [deployment.registryTyphoon, vault.toLowerCase()],
+    layout: "compute",
+  },
+})
+
+/** The block to prove a derive at, prepared at `block` `ms` ago. The proof node keeps a block's state
+ *  for under a minute, and the pool takes a proof for 256 blocks (under two), so an owner who took
+ *  their time to sign gets a new one: the signature names no block. */
+async function proofBlock(block: bigint, ms: number): Promise<bigint> {
+  if (ms < 5000) return block
+  const head = await httpRpc(PROOF_RPC).request("eth_blockNumber", []).then((x) => BigInt(String(x)), () => 0n)
+  // two blocks back: the node's servers aren't all at the head at once
+  return head - 2n > block ? head - 2n : block
+}
+
 /** Signs, proves and settles one of the owner's derives; the settlement's transaction hash. */
 async function settle(p: FundFromWallet, rpc: ReturnType<typeof httpRpc>, d: OwnerDerive): Promise<string> {
   p.onStep({ step: "wallet-sign" })
+  const start = Date.now()
   const prepared = await prepareDerive({ ...d, rpc, pool: POOL, chainId: CHAIN_ID, signer: eip1193Signer(p.raw, p.owner) })
   if (!p.stillSelected()) throw new BnbFundError("The agent or wallet changed. Nothing more was sent.")
   p.onStep({ step: "proving" })
   const { statement, envelope } = await p.prover.prove({
-    rpcUrl: PROOF_RPC,
+    ...proveChain(p.vault),
     chainId: CHAIN_ID.toString(),
-    // Typhoon's pool proves under its compute program: the Veil universe, then the registry and a
-    // vault (every vault runs the same code), as the BNB skill's prover manifest.
-    deployment: {
-      chain_id: Number(CHAIN_ID),
-      pool: POOL.toLowerCase(),
-      universe: deployment.universe,
-      extension: [deployment.registryTyphoon, p.vault.toLowerCase()],
-      layout: "compute",
-    },
     calldata: prepared.calldata,
-    block: prepared.block.toString(),
+    block: (await proofBlock(prepared.block, Date.now() - start)).toString(),
     programHash: TYPHOON_PROGRAM,
   })
   p.onStep({ step: "finishing" })

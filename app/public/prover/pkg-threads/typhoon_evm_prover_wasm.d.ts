@@ -52,11 +52,12 @@ export function memoryBytes(): number;
  *     called from this worker with a synchronous XMLHttpRequest — a URL on another origin must
  *     allow CORS (providers do; a node needs e.g. geth's `--http.corsdomain`);
  *   - `chain_id`: the chain's id (number, bigint, or decimal / 0x string). It must be the node's
- *     `eth_chainId` and, if `deployment_json` has one, its `chain_id` — checked before anything
- *     else. It is what the on-chain verifier takes from `block.chainid`: the statement's chain id,
- *     the OS config hash (fact 6) and the SNIP-36 message hash, so a proof only verifies on it;
+ *     `eth_chainId` (its first answer) and, if `deployment_json` has one, its `chain_id`. It is
+ *     what the on-chain verifier takes from `block.chainid`: the statement's chain id, the OS
+ *     config hash (fact 6) and the SNIP-36 message hash, so a proof only verifies on it;
  *   - `deployment_json`: the pool and its universe on that chain (`deployment.json`: `pool`,
- *     `universe`; `chain_id` optional);
+ *     `universe`; `chain_id` optional), and in `code` (address → code, optional) what the page has
+ *     of their code already, one request less (`chain::Deployment::code`);
  *   - `calldata_hex`: the derive's calldata on the pool; `block`: the base block (undefined: the
  *     node's latest); `program_hash`: the pool's pinned program hash (0x hex), checked before
  *     proving when given.
@@ -75,6 +76,12 @@ export function proveCall(rpc_url: string, chain_id: any, deployment_json: strin
 export function proveFixture(step: string, prestates: Array<any>, fullstate: string, prestate: string, tx_json: string, log: Function): Proved;
 
 export function start(): void;
+
+/**
+ * Names the BroadcastChannel a pool thread's failure is told on. The prover then waits for that
+ * thread for ever, and its worker with it: only the page can end it. Once per worker.
+ */
+export function tellFailures(channel: string): void;
 
 export class wbg_rayon_PoolBuilder {
     private constructor();
@@ -105,6 +112,7 @@ export interface InitOutput {
     readonly proveCall: (a: number, b: number, c: any, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: any) => [number, number, number];
     readonly proveFixture: (a: number, b: number, c: any, d: number, e: number, f: number, g: number, h: number, i: number, j: any) => [number, number, number];
     readonly start: () => void;
+    readonly tellFailures: (a: number, b: number) => void;
     readonly wbg_rayon_poolbuilder_build: (a: number) => void;
     readonly wbg_rayon_poolbuilder_mainJS: (a: number) => any;
     readonly wbg_rayon_poolbuilder_numThreads: (a: number) => number;

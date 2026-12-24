@@ -1,5 +1,6 @@
 /* @ts-self-types="./typhoon_evm_prover_wasm.d.ts" */
 import { rpc_post_sync } from './snippets/typhoon-evm-prover-wasm-656573c3a3239d7e/inline0.js';
+import { tell } from './snippets/typhoon-evm-prover-wasm-656573c3a3239d7e/inline1.js';
 import { startWorkers } from './snippets/wasm-bindgen-rayon-38edf6e439f6d70d/src/workerHelpers.no-bundler.js';
 
 
@@ -128,11 +129,12 @@ export function memoryBytes() {
  *     called from this worker with a synchronous XMLHttpRequest — a URL on another origin must
  *     allow CORS (providers do; a node needs e.g. geth's `--http.corsdomain`);
  *   - `chain_id`: the chain's id (number, bigint, or decimal / 0x string). It must be the node's
- *     `eth_chainId` and, if `deployment_json` has one, its `chain_id` — checked before anything
- *     else. It is what the on-chain verifier takes from `block.chainid`: the statement's chain id,
- *     the OS config hash (fact 6) and the SNIP-36 message hash, so a proof only verifies on it;
+ *     `eth_chainId` (its first answer) and, if `deployment_json` has one, its `chain_id`. It is
+ *     what the on-chain verifier takes from `block.chainid`: the statement's chain id, the OS
+ *     config hash (fact 6) and the SNIP-36 message hash, so a proof only verifies on it;
  *   - `deployment_json`: the pool and its universe on that chain (`deployment.json`: `pool`,
- *     `universe`; `chain_id` optional);
+ *     `universe`; `chain_id` optional), and in `code` (address → code, optional) what the page has
+ *     of their code already, one request less (`chain::Deployment::code`);
  *   - `calldata_hex`: the derive's calldata on the pool; `block`: the base block (undefined: the
  *     node's latest); `program_hash`: the pool's pinned program hash (0x hex), checked before
  *     proving when given.
@@ -214,6 +216,17 @@ export function proveFixture(step, prestates, fullstate, prestate, tx_json, log)
 
 export function start() {
     wasm.start();
+}
+
+/**
+ * Names the BroadcastChannel a pool thread's failure is told on. The prover then waits for that
+ * thread for ever, and its worker with it: only the page can end it. Once per worker.
+ * @param {string} channel
+ */
+export function tellFailures(channel) {
+    const ptr0 = passStringToWasm0(channel, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    wasm.tellFailures(ptr0, len0);
 }
 
 export class wbg_rayon_PoolBuilder {
@@ -387,6 +400,9 @@ function __wbg_get_imports(memory) {
             const ret = typeof window === 'undefined' ? undefined : window;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_tell_fbb272bcacb94711: function(arg0, arg1, arg2, arg3) {
+            tell(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));
+        },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
@@ -405,7 +421,7 @@ function __wbg_get_imports(memory) {
             table.set(1026, true);
             table.set(1027, false);
         },
-        memory: memory || new WebAssembly.Memory({initial:136,maximum:65536,shared:true}),
+        memory: memory || new WebAssembly.Memory({initial:140,maximum:65536,shared:true}),
     };
     return {
         __proto__: null,

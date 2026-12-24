@@ -59,7 +59,7 @@ function depositText(s: FundStep, agent: string, bnb = false): string {
       case "wallet-sign":
         return "Sign in your wallet to keep it private…"
       case "proving":
-        return `Making it private for ${agent}. Keep the small Typhoon window open (about a minute)…`
+        return `Making it private for ${agent}. Keep the small Typhoon window open (usually under a minute)…`
       case "finishing":
         return "Confirming on BNB Chain…"
     }

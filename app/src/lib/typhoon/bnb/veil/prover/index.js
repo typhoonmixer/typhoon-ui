@@ -13,8 +13,8 @@
 //
 // The page must be cross-origin isolated (HTTP headers `Cross-Origin-Opener-Policy: same-origin`
 // and `Cross-Origin-Embedder-Policy: require-corp`): the threads share one wasm memory
-// (SharedArrayBuffer); proveDerive refuses before starting otherwise. Memory: 2.5–2.8 GB of wasm memory per proof (measured, Firefox, 16
-// threads), within wasm32's 4 GB.
+// (SharedArrayBuffer); proveDerive refuses before starting otherwise. Memory: about 2.2 GB of wasm
+// memory per proof (measured: Chrome, Firefox and WebKit, 4–16 threads).
 import { MAX_THREADS, NOT_ISOLATED } from "./common.js";
 export { MAX_THREADS };
 /** Whether this page can run the prover (cross-origin isolated: SharedArrayBuffer). */
@@ -37,11 +37,18 @@ export function proveDerive(i) {
     const worker = new Worker(workerUrl, { type: "module" });
     const cores = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || MAX_THREADS;
     const threads = i.threads ?? Math.min(MAX_THREADS, cores);
+    // A prover thread that dies says so here: the worker would wait for that thread for ever.
+    const failures = new BroadcastChannel(`typhoon-prover-failures:${crypto.randomUUID()}`);
     return new Promise((resolve, reject) => {
-        const stop = (e) => {
+        const end = () => {
             worker.terminate();
+            failures.close();
+        };
+        const stop = (e) => {
+            end();
             reject(e);
         };
+        failures.onmessage = (e) => stop(new Error(String(e.data)));
         if (i.signal?.aborted)
             return stop(new Error("aborted"));
         i.signal?.addEventListener("abort", () => stop(new Error("aborted")), { once: true });
@@ -53,7 +60,7 @@ export function proveDerive(i) {
             else if (d.type === "error")
                 stop(new Error(d.message));
             else if (d.type === "done") {
-                worker.terminate();
+                end();
                 resolve({
                     proof: d.proof,
                     envelope: d.envelope,
@@ -75,6 +82,7 @@ export function proveDerive(i) {
             block: i.block === undefined ? null : Number(i.block),
             programHash: i.programHash === undefined ? null : hex(i.programHash),
             threads,
+            failures: failures.name,
         });
     });
 }
