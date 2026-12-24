@@ -28,7 +28,7 @@ export const POOL = getAddress(deployment.pool)
 export const WBNB = getAddress(deployment.token1)
 export const DEPLOY_BLOCK = deployment.deploy_block
 export const SKILL_TARBALL =
-  "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/main/typhoon-agentic-wallet-evm-linux-x64.tar.gz"
+  "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/main/typhoon-agentic-wallet-evm.tar.gz"
 export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agentic-wallet-evm"
 
 export const REGISTRY_ABI = [
