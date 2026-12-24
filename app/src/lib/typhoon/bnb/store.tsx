@@ -47,7 +47,10 @@ import {
   NAME_TYPES,
   PAUSE_TYPES,
   type OwnerRelay,
+  discoverVaults,
+  linkedSeed,
   ownerWalletOf,
+  privateSeed,
   relayOwner,
   vaultDomain,
   DEPLOY_BLOCK,
@@ -136,7 +139,7 @@ const MAX_GENERATIONS = 512n
 /** The derive's calldata must stay under 8 KB: about 80 listed wallets (EVM-next/README.md). */
 const MAX_BNB_RECIPIENTS = 80
 
-const readProvider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20 })
+const readProvider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20, cacheTimeout: -1 })
 const read = (address: string, abi: string[]) => new Contract(address, abi, readProvider)
 const registryRead = read(REGISTRY, REGISTRY_ABI)
 
@@ -151,8 +154,8 @@ interface BnbExtra {
   vaultAddress?: string
   /** The agent key generation in use (`agentWalletOf`). */
   generation?: bigint
-  /** The current agent key, for the setup file. */
-  agentKey?: string
+  /** The selected vault’s seed, distinct from the wallet’s connect seed. */
+  vaultSeed?: string
   /** The saved recipients' names, by address. */
   contacts?: Contact[]
   /** The contacts as saved on-chain (to know whether a save must replace them). */
@@ -185,8 +188,9 @@ const force = () => {
   version++
   listeners.forEach((l) => l())
 }
+const selectedLabel = () => session.vaults?.find((v) => v.address === session.vault)?.label
 const log = (e: Omit<ActivityEntry, "id" | "at">) => {
-  activity = [{ ...e, agent: e.agent ?? (session.vaults?.[0]?.label || undefined), id: activity.length + 1, at: new Date() }, ...activity]
+  activity = [{ ...e, agent: e.agent ?? (selectedLabel() || undefined), id: activity.length + 1, at: new Date() }, ...activity]
   force()
 }
 const tokenLookups = new Map<string, TokenLookup>()
@@ -197,7 +201,7 @@ function errorText(e: unknown): string {
   if (err?.code === 4001 || err?.code === "ACTION_REJECTED" || err?.info?.error?.code === 4001) return "You cancelled the request in your wallet."
   const reason = err?.reason ?? err?.shortMessage ?? err?.message ?? String(e)
   const ty = /TY_[A-Z_]+/.exec(reason)?.[0]
-  if (ty === "TY_VAULT_EXISTS") return "This wallet already has an agent on BNB Chain testnet. Use another wallet for another agent."
+  if (ty === "TY_VAULT_EXISTS") return "That owner already has an agent. Refresh the Agents page before trying again."
   if (ty === "TY_OWNER_SIGNATURE") return "The wallet’s signature didn’t match. Try again with the same wallet."
   if (/insufficient funds/i.test(reason)) return "Your wallet doesn’t have enough test BNB for the network fee. Get some from the BNB testnet faucet."
   if (e instanceof Error && !("code" in e) && !reason.startsWith("TY_")) return reason
@@ -209,6 +213,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatusState] = React.useState<Partial<Record<StatusKey, Status>>>({})
   const [busy, setBusy] = React.useState<Partial<Record<StatusKey, boolean>>>({})
   const [funding, setFunding] = React.useState<FundProgress>()
+  const loadId = React.useRef(0)
   const [creation, setCreation] = React.useState<CreateProgress>()
   const [loading, setLoading] = React.useState(false)
   const [restoring, setRestoring] = React.useState(() => Boolean(localStorage.getItem(LAST_WALLET) && injected()))
@@ -276,41 +281,56 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     if (getAddress(pool) !== POOL || allowed !== true) throw new Error("This Typhoon deployment doesn’t match the app. Reload the page.")
   }
 
-  function clearVault() {
-    session = { owner: session.owner, draft: freshDraft() }
-    extra = { wallet: extra.wallet, seedHex: extra.seedHex }
-  }
+  const discover = (owner: string, root?: string) => discoverVaults(owner, root, (address) => registryRead.vaultOf(address))
 
-  /** Reads the owner's vault and everything the pages show about it. */
-  async function load(): Promise<void> {
+  /** List all agents, but open balances, policy and setup keys only for the selected address. */
+  async function load(target = extra.vaultAddress): Promise<void> {
     const owner = extra.wallet
     if (!owner) return
-    let found = getAddress(await registryRead.vaultOf(owner))
-    let ownerKey: Wallet | undefined
-    // A private agent is found through the owner key, once the connect signature is in.
-    if (found === ZeroAddress && extra.seedHex) {
-      ownerKey = ownerWalletOf(extra.seedHex)
-      found = getAddress(await registryRead.vaultOf(ownerKey.address))
-    }
-    extra.ownerKey = found !== ZeroAddress ? ownerKey : undefined
-    if (found === ZeroAddress) {
-      clearVault()
-      session.vaults = []
-      session.vaultIndex = undefined
+    const root = extra.seedHex
+    const id = ++loadId.current
+    const stale = () => id !== loadId.current || owner !== extra.wallet || root !== extra.seedHex
+    const { vaults } = await discover(owner, root)
+    if (stale()) return
+    const index = target ? vaults.findIndex((row) => row.address === target) : 0
+    if (index < 0) throw new Error("This agent isn’t visible on the network yet. Refresh Agents before trying again.")
+    if (!vaults.length) {
+      session = { owner: session.owner, seed: session.seed, draft: freshDraft(), vaults: [] }
+      extra = { wallet: owner, seedHex: root }
       force()
       return
     }
-    const vault = read(found, VAULT_ABI)
-    const [agent, linked, paused, nonce, gv, policyHash, commitment, name, [salt, counters], encrypted, contactWords, agentsPaused, block, poolKey, publicWbnb] =
+    const summaries = await Promise.all(vaults.map(async (row, index) => {
+      const vault = read(row.address, VAULT_ABI)
+      const [agent, paused, gv, commitment, name] = await Promise.all([
+        vault.agent(), vault.paused(), vault.guardrailsVersion(), vault.viewingCommitment(), vault.getName(),
+      ])
+      let seed = row.seed
+      // Linked agents made before separate vault seeds used the wallet seed directly.
+      if (seed && !row.ownerKey && viewingCommitment(viewingKeyOf(seed)) !== commitment) seed = root
+      const stored = (seed && await openName(seed, [...name])) || localProfiles(owner)[row.address] || defaultVaultLabel(index)
+      const profile = decodeProfile(stored)
+      const entry: VaultEntry = {
+        index,
+        address: BigInt(row.address),
+        label: profile.label,
+        avatar: profile.avatar ?? defaultAvatar(index),
+        hasAgent: getAddress(agent) !== ZeroAddress,
+        paused,
+        linked: !row.ownerKey,
+        guardrailsVersion: BigInt(gv) - 1n,
+      }
+      return { entry, seed, vault, agent, gv, commitment }
+    }))
+    if (stale()) return
+    const { address: found, ownerKey } = vaults[index]
+    const { entry, seed, vault, agent, gv, commitment } = summaries[index]
+    const { paused } = entry
+    const [linked, nonce, policyHash, [salt, counters], encrypted, contactWords, agentsPaused, block, poolKey, publicWbnb] =
       await Promise.all([
-        vault.agent(),
         vault.linkedWallet(),
-        vault.paused(),
         vault.ownerNonce(),
-        vault.guardrailsVersion(),
         vault.policyHash(),
-        vault.viewingCommitment(),
-        vault.getName(),
         vault.spendState(),
         registryRead.encryptedPolicy(found),
         registryRead.getContacts(found),
@@ -319,27 +339,23 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         read(POOL, POOL_ABI).viewingPublicKeys(BigInt(found)),
         read(WBNB, TOKEN_ABI).balanceOf(found),
       ])
-    const fresh = extra.vaultAddress !== found
-    extra.vaultAddress = found
-    const seed = extra.seedHex
     const k = seed ? viewingKeyOf(seed) : undefined
     const keyOk = k !== undefined && viewingCommitment(k) === commitment
-    // The saved profile: sealed on-chain with the connect signature; else what this browser kept.
-    const stored = (seed && (await openName(seed, [...name]))) || localProfiles(owner)[found] || defaultVaultLabel(0)
-    const profile = decodeProfile(stored)
-    const set = BigInt(gv) > 1n // version 1 is the "pays nothing" policy every vault starts with
-    const entry: VaultEntry = {
-      index: 0,
-      address: BigInt(found),
-      label: profile.label,
-      avatar: profile.avatar ?? defaultAvatar(0),
-      hasAgent: getAddress(agent) !== ZeroAddress,
-      paused,
-      linked: getAddress(linked) !== ZeroAddress,
-      guardrailsVersion: set ? BigInt(gv) - 1n : 0n,
+    const words = keyOk ? await openPolicy(k, policyHash, encrypted) : undefined
+    if (stale()) return
+    const fresh = extra.vaultAddress !== found
+    if (fresh) {
+      session = { owner: session.owner, seed: session.seed, draft: freshDraft(), creatingVault: session.creatingVault }
+      extra = { wallet: owner, seedHex: root }
+      setFunding(undefined)
+      setStatusState({})
     }
-    session.vaults = [entry]
-    session.vaultIndex = 0
+    extra.vaultAddress = found
+    extra.ownerKey = ownerKey
+    extra.vaultSeed = keyOk ? seed : undefined
+    const set = BigInt(gv) > 1n
+    session.vaults = summaries.map((s) => s.entry)
+    session.vaultIndex = index
     session.vault = BigInt(found)
     session.currentBlock = BigInt(block)
     session.version = entry.guardrailsVersion
@@ -364,16 +380,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
     extra.waiting = BigInt(publicWbnb)
     session.waitingPublic = extra.waiting
-    if (fresh) {
-      session.history = undefined
-      session.historyFailed = undefined
-      extra.historyFrom = undefined
-    }
-    if (!keyOk) {
+    if (!keyOk || !words) {
       session.viewingKey = undefined
       session.limits = undefined
       session.balances = undefined
-      if (seed) setStatus("details", "This agent was made with an earlier sign-in, so its keys can’t be opened here. Each wallet has one agent on BNB Chain testnet: use another wallet to create a new one.", "err")
+      if (seed) setStatus("details", "This agent was made with an earlier sign-in, so its keys can’t be opened here. Reconnect with the original wallet.", "err")
       force()
       return
     }
@@ -389,7 +400,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       }
     }
     // The saved guardrails and spend record, opened with the viewing key.
-    const words = await openPolicy(k!, policyHash, bytes)
     const policy = decodeGuardrails(words)
     const names = openContacts(k!, [...contactWords])
     extra.savedContacts = [...contactWords]
@@ -406,12 +416,14 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     force()
     // The private balance, read from the pool the way the agent reads it (it can take a few seconds).
     try {
-      const reader = await PoolReader.at(httpRpc(RPC_URL, { batchSize: 20 }), POOL)
-      const spendable = session.poolPublicKey ? await spendableBalance(reader, BigInt(found), k!, BigInt(WBNB)) : 0n
-      if (extra.vaultAddress !== found) return
+      const spendable = session.poolPublicKey
+        ? await spendableBalance(await PoolReader.at(httpRpc(RPC_URL, { batchSize: 20 }), POOL), BigInt(found), k!, BigInt(WBNB))
+        : 0n
+      if (stale() || extra.vaultAddress !== found) return
       session.balances = spendable > 0n ? [{ token: BigInt(WBNB), amount: spendable, decimals: 18 }] : []
       session.balancesFailed = false
     } catch {
+      if (stale()) return
       session.balancesFailed = true
     }
     force()
@@ -485,15 +497,18 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         openSavedSeed(extra.wallet)
         if (chain !== 97n) setWrongChain(true)
         else await load()
-      } catch {
-        /* the owner connects again */
+      } catch (e) {
+        setStatus("connect", errorText(e), "err")
       } finally {
         setRestoring(false)
         force()
       }
     })()
-    const reset = () => {
-      if (!extra.wallet) return
+    const reset = (accounts: unknown) => {
+      if (!extra.wallet || (Array.isArray(accounts) && accounts[0]?.toLowerCase() === extra.wallet.toLowerCase())) return
+      setCreation(undefined)
+      setFunding(undefined)
+      setStatusState({})
       session = { draft: freshDraft() }
       extra = {}
       force()
@@ -565,11 +580,16 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   const vaultOwner = () => extra.ownerKey?.address ?? extra.wallet!
 
   async function createVault(label = "", mode: "private" | "linked" = "linked", avatar?: AvatarCode): Promise<void> {
-    const name = label.trim() || defaultVaultLabel(0)
-    const face = avatar ?? defaultAvatar(0)
+    if (creation?.state === "running" || busy.vault) return
+    const connectedWallet = extra.wallet
+    const known = session.vaults ?? []
+    const index = known.length
+    const name = label.trim() || defaultVaultLabel(index)
+    const face = avatar ?? defaultAvatar(index)
     const step = (next: Extract<CreateProgress, { state: "running" }>["step"]) =>
-      setCreation({ index: 0, agent: name, avatar: face, state: "running", step: next })
+      setCreation({ index, agent: name, avatar: face, state: "running", step: next })
     let created: string | undefined
+    let submitted = false
     try {
       setBusy((b) => ({ ...b, vault: true }))
       clearStatus("vault")
@@ -595,7 +615,16 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error("Your wallet signs differently each time, so it can’t hold an agent’s keys. Use another wallet.")
       }
-      const seed = extra.seedHex!
+      const root = extra.seedHex!
+      const { vaults, nextPrivate } = await discover(wallet, root)
+      if (wallet !== extra.wallet || root !== extra.seedHex) return
+      // A previous confirmation or another tab may have created an agent since the form opened.
+      if (vaults.length !== known.length || vaults.some((v) => !known.some((entry) => entry.address === BigInt(v.address)))) {
+        await load()
+        throw new Error("Your agent list changed. Check Agents before creating another one.")
+      }
+      if (mode === "linked" && known.some((v) => v.linked)) throw new Error("This wallet already has a linked agent. Choose Private for another agent.")
+      const seed = mode === "private" ? privateSeed(root, nextPrivate) : linkedSeed(root)
       const ownerKey = mode === "private" ? ownerWalletOf(seed) : undefined
       const owner = ownerKey?.address ?? wallet
       const k = viewingKeyOf(seed)
@@ -614,26 +643,43 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         name: await sealName(seed, encodeProfile(name, face)),
       }
       const registry = new Contract(REGISTRY, REGISTRY_ABI, s)
-      let tx: { hash: string }
+      let tx: { hash: string } | undefined
       let receipt: { status?: number | null; logs: readonly { topics: readonly string[]; data: string }[] } | null
       if (ownerKey) {
         // Signed here by the owner key and sent by the paymaster: the wallet never appears on-chain.
         const signature = await ownerKey.signTypedData(DOMAIN, CREATE_TYPES, { ...config, encrypted: sealed.encrypted, nonce: 0n })
         step({ step: "sending" })
-        const hash = await relayOwner({ action: "create", config, encrypted: sealed.encrypted, signature })
-        tx = { hash }
-        receipt = await readProvider.waitForTransaction(hash, 1, 120_000)
+        try {
+          tx = { hash: await relayOwner({ action: "create", config, encrypted: sealed.encrypted, signature }) }
+          submitted = true
+          receipt = await readProvider.waitForTransaction(tx.hash, 1, 120_000)
+        } catch (e) {
+          // A lost relay response can still mean a mined transaction. Match this exact
+          // request by its freshly blinded policy before offering the setup file.
+          const address = getAddress(await registryRead.vaultOf(owner))
+          if (address === ZeroAddress || await read(address, VAULT_ABI).policyHash() !== sealed.commitment) {
+            if (e instanceof TypeError) submitted = true
+            throw e
+          }
+          created = address
+          receipt = null
+        }
       } else {
         step({ step: "wallet-sign" })
         const signature = await s.signTypedData(DOMAIN, CREATE_TYPES, { ...config, encrypted: sealed.encrypted, nonce: 0n })
         step({ step: "wallet-send" })
         const sent = await registry.createVaultSigned(config, sealed.encrypted, signature)
         step({ step: "sending" })
+        submitted = true
         tx = sent
         receipt = await sent.wait()
       }
-      if (!receipt || receipt.status !== 1) throw new Error("The transaction didn’t go through. Nothing changed.")
-      const event = receipt.logs
+      if (!created && !receipt) throw new Error("No confirmation yet.")
+      if (receipt && receipt.status !== 1) {
+        submitted = false
+        throw new Error("The transaction didn’t go through. Nothing changed.")
+      }
+      const event = receipt?.logs
         .map((l: { topics: readonly string[]; data: string }) => {
           try {
             return registry.interface.parseLog(l)
@@ -642,17 +688,30 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
           }
         })
         .find((e: { name?: string } | null) => e?.name === "VaultCreated")
-      created = getAddress(event!.args.vault)
+      if (!created) {
+        if (!event || getAddress(event.args.owner) !== owner || getAddress(event.args.agent) !== agent.address) {
+          throw new Error("The receipt didn’t identify this agent.")
+        }
+        created = getAddress(event.args.vault)
+      }
+      if (extra.wallet !== wallet || extra.seedHex !== root) return
       step({ step: "finishing" })
-      extra.generation = 0n
-      extra.agentKey = agent.privateKey
-      session.handoff = setupFile({ agentKey: agent.privateKey, viewingKey: k, owner, vault: created, creationTx: tx.hash })
-      await load()
-      setCreation({ index: 0, agent: name, avatar: face, state: "done" })
-      log({ label: `${name} created`, kind: "ok", hash: tx.hash, agent: name })
+      await load(created)
+      if (extra.vaultAddress !== created || extra.vaultSeed !== seed || session.info?.agentPublicKey !== BigInt(agent.address)) {
+        throw new Error("Refresh Agents to open the new account.")
+      }
+      session.handoff = setupFile({ agentKey: agent.privateKey, viewingKey: k, owner, vault: created, creationTx: tx?.hash })
+      setCreation({ index: session.vaultIndex!, agent: name, avatar: face, state: "done" })
+      log({ label: `${name} created`, kind: "ok", hash: tx?.hash, agent: name })
     } catch (e) {
-      setCreation({ index: 0, agent: name, avatar: face, state: "error", message: errorText(e), created: created !== undefined })
-      setStatus("vault", errorText(e), "err")
+      if (connectedWallet !== extra.wallet) return
+      const message = created
+        ? "The transaction succeeded. Refresh Agents to find this account and get its setup file. Don’t create it again."
+        : submitted
+          ? "We couldn’t confirm creation. Refresh Agents and check for this agent before trying again."
+          : errorText(e)
+      setCreation({ index, agent: name, avatar: face, state: "error", message, created: created !== undefined })
+      setStatus("vault", message, "err")
     } finally {
       setBusy((b) => ({ ...b, vault: false }))
     }
@@ -737,9 +796,9 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         log({ label: action === "pause" ? "Payments paused" : "Payments resumed", kind: "ok", hash })
         return
       }
-      if (!extra.seedHex) await openAgents()
+      if (!extra.vaultSeed) throw new Error("Unlock this agent with its original wallet first.")
       const next =
-        action === "remove-agent" ? ZeroAddress : agentWalletOf(extra.seedHex!, (session.info?.ownerNonce ?? 0n) + 1n)
+        action === "remove-agent" ? ZeroAddress : agentWalletOf(extra.vaultSeed, (session.info?.ownerNonce ?? 0n) + 1n)
       const to = typeof next === "string" ? next : next.address
       const hash = await ownerChange(
         vault,
@@ -751,8 +810,9 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
           signature: await key.signTypedData(vaultDomain(vault), AGENT_TYPES, { agent: to, nonce }),
         })
       )
+      if (extra.vaultAddress !== vault) return
+      session.handoff = undefined
       if (typeof next !== "string") {
-        extra.agentKey = next.privateKey
         session.handoff = setupFile({ agentKey: next.privateKey, viewingKey: session.viewingKey!, owner: vaultOwner(), vault })
       }
       extra.generation = undefined
@@ -769,7 +829,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       const vault = extra.vaultAddress
       if (!vault || session.viewingKey === undefined) throw new Error("This wallet has no agent to recover.")
       if (extra.generation === undefined) throw new Error("This agent has no access key. Create a new one first.")
-      const agent = agentWalletOf(extra.seedHex!, extra.generation)
+      const agent = agentWalletOf(extra.vaultSeed!, extra.generation)
       session.handoff = setupFile({ agentKey: agent.privateKey, viewingKey: session.viewingKey, owner: vaultOwner(), vault })
       force()
     })
@@ -782,12 +842,12 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     })
   }
 
-  async function saveAgentProfile(_index: number, label: string, avatar: AvatarCode): Promise<boolean> {
+  async function saveAgentProfile(index: number, label: string, avatar: AvatarCode): Promise<boolean> {
     const done = await track("controls", async () => {
       const vault = extra.vaultAddress
       if (!vault) throw new Error("Pick an agent first.")
-      if (!extra.seedHex) await openAgents()
-      const words = await sealName(extra.seedHex!, encodeProfile(label, avatar))
+      if (index !== session.vaultIndex || !extra.vaultSeed) throw new Error("Select and unlock this agent first.")
+      const words = await sealName(extra.vaultSeed, encodeProfile(label, avatar))
       const hash = await ownerChange(
         vault,
         (s) => new Contract(vault, VAULT_ABI, s).setName(words),
@@ -822,13 +882,14 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
           return { n: seq, kind: "private" as const, hash: l.transactionHash, block: l.blockNumber, time: b?.timestamp, out: [], back: [] }
         })
       )
+      if (extra.vaultAddress !== vault) return
       const known = older ? (session.history ?? []) : (session.history ?? []).filter((x) => x.block < from)
       const merged = [...found, ...known.filter((x) => !found.some((f) => f.hash === x.hash))].sort((a, b) => b.block - a.block)
       session.history = merged
       session.historyFailed = false
       extra.historyFrom = older || extra.historyFrom === undefined ? from : Math.min(from, extra.historyFrom)
     } catch {
-      session.historyFailed = true
+      if (extra.vaultAddress === vault) session.historyFailed = true
     } finally {
       setHistoryReading(false)
       force()
@@ -855,7 +916,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   async function fundAgent(token: bigint, amount: string): Promise<void> {
     const vault = extra.vaultAddress
     if (!vault || session.vault === undefined) return
-    const name = session.vaults?.[0]?.label ?? defaultVaultLabel(0)
+    const name = selectedLabel() ?? defaultVaultLabel(0)
     const ref = { vault: session.vault, agent: name }
     try {
       setFunding({ ...ref, state: "running", step: { step: "preparing" } })
@@ -925,7 +986,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   }
 
   const connected = extra.wallet !== undefined
-  const vaultLabel = session.vaults?.[0]?.label ?? defaultVaultLabel(0)
+  const vaultLabel = selectedLabel() ?? defaultVaultLabel(0)
   const value: TyphoonState = {
     settings: { chainId: BNB_TESTNET, registry: REGISTRY, pool: POOL, rpcUrl: RPC_URL },
     serviceWallet: () => undefined,
@@ -969,9 +1030,20 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     createVault,
     creation,
     clearCreation: () => setCreation(undefined),
-    selectVault: async () => {},
-    setVaultPaused: async (_i, paused) => agentControl(paused ? "pause" : "unpause"),
+    selectVault: async (index) => {
+      const entry = session.vaults?.find((v) => v.index === index)
+      if (!entry || creation?.state === "running" || Object.values(busy).some(Boolean)) return
+      session.creatingVault = false
+      await track("details", () => load(getAddress("0x" + entry.address.toString(16).padStart(40, "0"))))
+    },
+    setVaultPaused: async (index, paused) => {
+      if (index === session.vaultIndex) await agentControl(paused ? "pause" : "unpause")
+    },
     setCreatingVault: (on) => {
+      if (creation?.state !== "running") {
+        setCreation(undefined)
+        clearStatus("vault")
+      }
       session.creatingVault = on
       force()
     },

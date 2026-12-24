@@ -74,10 +74,12 @@ function ModeChoice({
   value,
   onChange,
   disabled,
+  linkedTaken,
 }: {
   value: AgentMode
   onChange: (mode: AgentMode) => void
   disabled: boolean
+  linkedTaken: boolean
 }) {
   return (
     <fieldset className="flex flex-col gap-2" disabled={disabled}>
@@ -95,6 +97,7 @@ function ModeChoice({
               type="radio"
               name="agent-mode"
               value={mode}
+              disabled={linkedTaken && mode === "linked"}
               checked={value === mode}
               onChange={() => onChange(mode)}
               className="mt-1 accent-foreground"
@@ -104,7 +107,7 @@ function ModeChoice({
                 <Icon className="size-4 text-muted-foreground" aria-hidden />
                 {title}
               </span>
-              <span className="text-xs leading-relaxed text-muted-foreground">{body}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">{linkedTaken && mode === "linked" ? "This wallet already has a linked agent. Choose Private to add another agent." : body}</span>
             </span>
           </label>
         ))}
@@ -122,6 +125,7 @@ function CreateVault() {
   const [avatar, setAvatar] = React.useState<AvatarCode>(() => defaultAvatar(count))
   const bnb = isBnb(t.settings.chainId)
   const [mode, setMode] = React.useState<AgentMode>("private")
+  const linkedTaken = bnb && Boolean(t.session.vaults?.some((v) => v.linked))
   const agentName = name.trim() || defaultVaultLabel(count)
   const busy = t.busy.vault || t.creation?.state === "running"
   const c = t.creation
@@ -129,11 +133,11 @@ function CreateVault() {
   return (
     <AgentCreationForm count={count} name={name} setName={setName} avatar={avatar} setAvatar={setAvatar}
       busy={busy} mode={mode} setMode={setMode}
-      bnb={bnb}
+      bnb={bnb} linkedTaken={linkedTaken} blocked={linkedTaken && mode === "linked"}
       note={
         bnb
           ? mode === "private"
-            ? "Your wallet asks you to sign twice (free). Typhoon pays the network fee, so your wallet never appears on-chain. Smart contract wallets aren’t supported yet."
+            ? "Confirm your identity in your wallet for free. Typhoon pays the network fee, so your wallet never appears on-chain. Smart contract wallets aren’t supported yet."
             : "Your wallet asks you to sign twice (free) and approve one transaction, paid in test BNB. Smart contract wallets aren’t supported yet."
           : walletNote(Boolean(t.session.seed), count === 0, agentName) + " Multisig and passkey wallets aren’t supported yet."
       }
@@ -152,7 +156,7 @@ export function AgentCreationHeader({another = false}: {another?: boolean}) {
 }
 
 export function AgentCreationForm({
-  count, name, setName, avatar, setAvatar, busy, mode, setMode, note, onCreate, onCancel, progress, status, bnb = false, blocked = false,
+  count, name, setName, avatar, setAvatar, busy, mode, setMode, note, onCreate, onCancel, progress, status, bnb = false, blocked = false, linkedTaken = false,
 }: {
   count: number
   name: string
@@ -168,6 +172,7 @@ export function AgentCreationForm({
   progress?: React.ReactNode
   status?: React.ReactNode
   bnb?: boolean
+  linkedTaken?: boolean
   blocked?: boolean
 }) {
   const agentName = name.trim() || defaultVaultLabel(count)
@@ -182,6 +187,7 @@ export function AgentCreationForm({
           if (!busy && !blocked) onCreate()
         }}
       >
+        {bnb && status && <div className="mb-3 empty:hidden">{status}</div>}
         <SettingCard
           id="agent-details"
           level={2}
@@ -238,8 +244,8 @@ export function AgentCreationForm({
             </div>
           </div>
           <AvatarPicker value={avatar} onChange={setAvatar} disabled={busy} />
-          <ModeChoice value={mode} onChange={setMode} disabled={busy} />
-          {status}
+          <ModeChoice value={mode} onChange={setMode} disabled={busy} linkedTaken={linkedTaken} />
+          {!bnb && status}
         </SettingCard>
       </form>
       )}
@@ -277,7 +283,7 @@ export function VaultPage() {
   // An agent being set up stays on this page until it's ready (or stopped after its account).
   const c = t.creation
   const settingUp = c !== undefined && (c.state === "running" || (c.state === "error" && c.created))
-  const creating = count === 0 || !hasVault || t.session.creatingVault === true || settingUp
+  const creating = (isBnb(t.settings.chainId) && c?.state === "error") || count === 0 || !hasVault || t.session.creatingVault === true || settingUp
   const ready = t.connected && !t.unsupportedNetwork && !t.loading
   const leave = ready && !creating && t.session.vaults !== undefined
   React.useEffect(() => {

@@ -28,7 +28,7 @@ export const INSTALL_COMMAND = "npx skills add typhoonmixer/typhoon-agentic-wall
 
 /** BNB Chain testnet's skill: the same sentence and command as Starknet's, for typhoon-agentic-wallet-evm. */
 const BNB_SKILL_NAME = "typhoon-agentic-wallet-evm"
-const BNB_SKILL_URL = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agentic-wallet-evm"
+const BNB_SKILL_URL = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/skills/typhoon-agentic-wallet-evm"
 const BNB_SETUP_SENTENCE = `install the skill ${BNB_SKILL_NAME} from skills.sh`
 
 /** The skill for the network the app is on. */

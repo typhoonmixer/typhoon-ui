@@ -1,13 +1,17 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { AbiCoder, Wallet, keccak256, toBeHex } from "ethers"
+import { AbiCoder, Wallet, ZeroAddress, keccak256, toBeHex } from "ethers"
 
 import {
   CHAIN_ID,
   REGISTRY,
   WBNB,
   agentWalletOf,
+  discoverVaults,
   keysTypedData,
+  linkedSeed,
+  ownerWalletOf,
+  privateSeed,
   openContacts,
   openName,
   openPolicy,
@@ -56,6 +60,41 @@ test("keys come from one connect signature: same wallet, same keys; each agent g
   assert.deepEqual(Object.keys(t.message), ["purpose", "registry", "owner"])
   assert.equal(t.message.registry, REGISTRY)
   assert.equal(t.message.purpose, "Typhoon vault keys v1")
+})
+
+test("a second private agent has independent keys and both can be found again from one signature", async () => {
+  const { seed } = await keys()
+  const first = privateSeed(seed, 0)
+  const second = privateSeed(seed, 1)
+  assert.equal(first, seed)
+  const seeds = [first, second, linkedSeed(seed)]
+  assert.equal(new Set(seeds.map(viewingKeyOf)).size, 3)
+  assert.equal(new Set(seeds.map((s) => agentWalletOf(s, 0n).address)).size, 3)
+  assert.notEqual(agentWalletOf(first, 1n).address, agentWalletOf(second, 0n).address)
+  const registry = new Map([[ownerWalletOf(first).address, toBeHex(1, 20)]])
+  const find = () => discoverVaults(owner.address, seed, async (address) => registry.get(address) ?? ZeroAddress)
+  assert.equal((await find()).nextPrivate, 1)
+  registry.set(ownerWalletOf(second).address, toBeHex(2, 20))
+  const { vaults, nextPrivate } = await find()
+  assert.equal(nextPrivate, 2)
+  assert.deepEqual(vaults.map((v) => v.seed), [first, second])
+  assert.deepEqual(vaults.map((v) => v.address), [...registry.values()])
+})
+
+test("a linked vault does not hide private agents or reuse the original linked keys", async () => {
+  const { seed } = await keys()
+  const registry = new Map([[owner.address, toBeHex(1, 20)]])
+  const lookup = async (address: string) => registry.get(address) ?? ZeroAddress
+  const find = () => discoverVaults(owner.address, seed, lookup)
+  assert.equal((await find()).nextPrivate, 1)
+  registry.set(ownerWalletOf(privateSeed(seed, 1)).address, toBeHex(2, 20))
+  assert.equal((await find()).vaults.length, 2)
+  // Previous clients could create a private agent at zero even with a linked vault present.
+  registry.set(ownerWalletOf(seed).address, toBeHex(3, 20))
+  const { vaults, nextPrivate } = await find()
+  assert.equal(nextPrivate, 2)
+  assert.deepEqual(vaults.map((v) => v.seed), [linkedSeed(seed), seed, privateSeed(seed, 1)])
+  assert.equal((await discoverVaults(owner.address, undefined, lookup)).vaults.length, 1)
 })
 
 test("the sealed policy opens to the same guardrails in the app and in the BNB skill", async () => {

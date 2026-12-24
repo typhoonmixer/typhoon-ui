@@ -790,7 +790,7 @@ export function FirstAgent() {
                 Add your first agent
               </h2>
               <p className="max-w-[54ch] text-[0.9375rem] leading-relaxed text-muted-foreground">
-                {bnb ? "Each agent gets its own account that only your wallet controls. On BNB Chain testnet, each wallet has one agent: use another wallet for a second one." : "Each agent gets its own account that only your wallet controls. Add as many as you like."}
+                {bnb ? "Each agent gets its own account that only your wallet controls. You can add multiple private agents and one linked agent per wallet on BNB Chain testnet." : "Each agent gets its own account that only your wallet controls. Add as many as you like."}
               </p>
             </div>
             <Button asChild>

@@ -6,6 +6,7 @@ import {
   AbiCoder,
   Signature,
   Wallet,
+  ZeroAddress,
   concat,
   getAddress,
   getBytes,
@@ -27,9 +28,7 @@ export const REGISTRY = getAddress(deployment.registryTyphoon)
 export const POOL = getAddress(deployment.pool)
 export const WBNB = getAddress(deployment.token1)
 export const DEPLOY_BLOCK = deployment.deploy_block
-export const SKILL_TARBALL =
-  "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/main/typhoon-agentic-wallet-evm.tar.gz"
-export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agentic-wallet-evm"
+export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/skills/typhoon-agentic-wallet-evm"
 
 export const REGISTRY_ABI = [
   "function vaultOf(address) view returns(address)",
@@ -128,6 +127,10 @@ export async function relayOwner(body: OwnerRelay): Promise<string> {
       continue
     }
     if (res.status === 429) throw new Error("Typhoon is sending many changes right now. Try again in a few minutes.")
+    if (body.action === "create") {
+      if (out.error === "REFUSED") throw new Error("The network refused agent creation. Refresh Agents to check whether this account already exists.")
+      throw new Error("We couldn’t confirm creation. Refresh Agents and check for this agent before trying again.")
+    }
     throw new Error("Typhoon couldn’t send this change. Nothing changed; try again.")
   }
 }
@@ -195,6 +198,33 @@ export function agentWalletOf(seed: string, n: bigint): Wallet {
  */
 export function ownerWalletOf(seed: string): Wallet {
   return new Wallet(derive(seed, "OWNER_KEY"))
+}
+
+// The registry allows one vault per owner address. Keep the original private owner at
+// slot zero and derive independent owners, viewing keys and signing keys for later slots.
+export function privateSeed(root: string, slot: number): string {
+  return slot === 0 ? root : derive(root, "PRIVATE_VAULT", BigInt(slot))
+}
+
+export const linkedSeed = (root: string) => derive(root, "LINKED_VAULT")
+
+export async function discoverVaults(wallet: string, root: string | undefined, vaultOf: (owner: string) => Promise<string>) {
+  const vaults: { address: string; seed?: string; ownerKey?: Wallet }[] = []
+  const linked = getAddress(await vaultOf(wallet))
+  if (linked !== ZeroAddress) vaults.push({ address: linked, seed: root && linkedSeed(root) })
+  if (!root) return { vaults, nextPrivate: 0 }
+  for (let slot = 0; ; slot++) {
+    const seed = privateSeed(root, slot)
+    const ownerKey = ownerWalletOf(seed)
+    const address = getAddress(await vaultOf(ownerKey.address))
+    if (address === ZeroAddress) {
+      // Legacy linked vaults already use the root keys. Still look for an existing
+      // private vault at zero, since the old app could create it and then hide it.
+      if (slot === 0 && linked !== ZeroAddress) continue
+      return { vaults, nextPrivate: slot }
+    }
+    vaults.push({ address, seed, ownerKey })
+  }
 }
 
 /** `keccak256(abi.encode(k))`: what the vault keeps of the viewing key. */
