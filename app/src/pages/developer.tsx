@@ -26,16 +26,16 @@ export const SETUP_SENTENCE = `install the skill ${SKILL_NAME} from skills.sh`
 /** The same install, run by the owner in a terminal instead. */
 export const INSTALL_COMMAND = "npx skills add typhoonmixer/typhoon-agentic-wallet"
 
-/** BNB Chain testnet's skill: typhoon-agent-wallet-evm, from its repository's main branch. */
-const BNB_SKILL_NAME = "typhoon-agent-wallet-evm"
-const BNB_SKILL_URL = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agent-wallet-evm"
-const BNB_SETUP_SENTENCE = `install the skill ${BNB_SKILL_NAME} from github.com/typhoonmixer/typhoon-agentic-wallet-evm`
+/** BNB Chain testnet's skill: the same sentence and command as Starknet's, for typhoon-agentic-wallet-evm. */
+const BNB_SKILL_NAME = "typhoon-agentic-wallet-evm"
+const BNB_SKILL_URL = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agentic-wallet-evm"
+const BNB_SETUP_SENTENCE = `install the skill ${BNB_SKILL_NAME} from skills.sh`
 
 /** The skill for the network the app is on. */
 function useSkill() {
   const bnb = isBnb(useTyphoon().settings.chainId)
   return bnb
-    ? { name: BNB_SKILL_NAME, sentence: BNB_SETUP_SENTENCE, command: `npx skills add ${BNB_SKILL_URL}`, docs: BNB_SKILL_URL }
+    ? { name: BNB_SKILL_NAME, sentence: BNB_SETUP_SENTENCE, command: "npx skills add typhoonmixer/typhoon-agentic-wallet-evm", docs: BNB_SKILL_URL }
     : {
         name: SKILL_NAME,
         sentence: SETUP_SENTENCE,

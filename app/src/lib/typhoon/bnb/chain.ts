@@ -1,7 +1,7 @@
 // Typhoon on BNB Chain testnet: the contracts (EVM-next/contracts) and what the owner's browser
 // computes for them. The policy layout is the Cairo one (core/guardrails.ts `encodeGuardrails`),
 // behind one blinding word, sealed with AES-GCM under the agent's viewing key, exactly as the BNB
-// skill seals it (EVM-next/typhoon-agent-wallet-evm/scripts/wallet.mjs).
+// skill seals it (EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs).
 import {
   AbiCoder,
   Signature,
@@ -28,8 +28,8 @@ export const POOL = getAddress(deployment.pool)
 export const WBNB = getAddress(deployment.token1)
 export const DEPLOY_BLOCK = deployment.deploy_block
 export const SKILL_TARBALL =
-  "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/main/typhoon-agent-wallet-evm-linux-x64.tar.gz"
-export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agent-wallet-evm"
+  "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/raw/refs/heads/main/typhoon-agentic-wallet-evm-linux-x64.tar.gz"
+export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agentic-wallet-evm"
 
 export const REGISTRY_ABI = [
   "function vaultOf(address) view returns(address)",

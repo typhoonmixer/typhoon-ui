@@ -22,7 +22,7 @@ import {
 } from "../src/lib/typhoon/bnb/chain.ts"
 import { decodeGuardrails, encodeGuardrails } from "../src/lib/typhoon/core/guardrails.ts"
 // The BNB skill's own decoding: what the agent reads must be what the app sealed.
-import { counters, decryptPolicy, limits } from "../../EVM-next/typhoon-agent-wallet-evm/scripts/wallet.mjs"
+import { counters, decryptPolicy, limits } from "../../EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs"
 
 const owner = new Wallet("0x" + "11".repeat(32))
 const recipient = 0x2222222222222222222222222222222222222222n

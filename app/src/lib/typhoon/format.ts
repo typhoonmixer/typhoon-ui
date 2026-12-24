@@ -24,7 +24,7 @@ export const formatStrk = (fri: bigint): string => formatAmount(Number(fri / 10n
  * The setup file's name: "typhoon-setup-<agent name>.env". The skill's `connect` command looks for
  * exactly this pattern in the agent's Downloads, so the human only has to download it. On BNB Chain
  * the setup is JSON, "typhoon-setup-<agent name>.secret.json", which the EVM skill moves into its
- * private setup path (EVM-next/typhoon-agent-wallet-evm/SKILL.md step 3).
+ * private setup path (EVM-next/typhoon-agentic-wallet-evm/SKILL.md step 3).
  */
 export function setupFileName(agentName: string, bnb = false): string {
   const slug = agentName
