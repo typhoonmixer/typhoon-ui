@@ -21,9 +21,9 @@ import { RequireVault } from "@/components/typhoon/gate"
 import { PageHeader, Section, Steps } from "@/components/typhoon/layout"
 import { RefreshButton } from "@/components/typhoon/refresh-button"
 import { type FundingMethod, fundingHash, parseFundingMethod } from "@/lib/router"
-import { feeTopUp, type FundStep } from "@/lib/typhoon/fund"
-import { STRK_TOKEN } from "@/lib/typhoon/core/keys"
-import { formatUnits, parseUnits } from "@/lib/units"
+import { type FundStep } from "@/lib/typhoon/fund"
+import { VaultBalances } from "@/components/typhoon/vault-balances"
+import { parseUnits } from "@/lib/units"
 import { formatAmount, hex } from "@/lib/typhoon/format"
 import { knownTokens } from "@/lib/typhoon/networks"
 import { isBnb } from "@/lib/network-choice"
@@ -33,27 +33,14 @@ import { AgentSetupNotice } from "@/components/typhoon/agent-setup"
 import { type Phases, ProgressSteps } from "@/components/typhoon/progress-steps"
 
 /*
- * Two ways to add funds to an agent, both ending in its private balance:
- *   deposit  – public tokens from the owner's wallet, made private for the agent (fundVault);
- *   private  – funds already private (STRK20), sent straight to the agent from the wallet that
- *              holds them. Typhoon can't move those, so the page gives the agent's address. The
- *              pool refuses private transfers to an address it has no viewing key for; the agent
- *              registers it itself the first time it runs, and until then this shows that status.
+ * Only registered agents receive funds. Starknet wallets can combine a pool deposit
+ * and a private transfer. Veil uses an existing private balance.
  */
 
-/** The four phases the owner sees while funds are added, and which steps belong to each. */
 const DEPOSIT_PHASES: Phases = [
-  ["Get ready", ["preparing", "wallet-keys"]],
-  ["Send from your wallet", ["wallet-send", "sending", "settling-in"]],
-  ["Make it private", ["wallet-sign", "proving"]],
-  ["Ready to spend", ["finishing", "done"]],
-]
-
-/** BNB Chain testnet: the owner sends public test WBNB, and the agent makes it private on its next run. */
-const BNB_DEPOSIT_PHASES: Phases = [
-  ["Get ready", ["preparing", "wallet-keys"]],
-  ["Send from your wallet", ["wallet-send", "sending", "settling-in"]],
-  ["Ready for your agent", ["finishing", "done"]],
+  ["Check registration", ["preparing"]],
+  ["Approve in wallet", ["wallet-send"]],
+  ["Confirm settlement", ["finishing", "done"]],
 ]
 
 /** What each deposit step looks like to the owner. */
@@ -64,7 +51,7 @@ function depositText(s: FundStep, agent: string): string {
     case "wallet-keys":
       return "Confirm in your wallet that it’s you…"
     case "wallet-send":
-      return "Approve the transfer in your wallet…"
+      return "Approve the STRK20 deposit and private transfer in your wallet…"
     case "wallet-fee":
       return `Approve the ${s.amount} fee in your wallet…`
     case "sending":
@@ -84,11 +71,12 @@ function depositText(s: FundStep, agent: string): string {
 
 /** Whether the selected agent can receive private transfers: undefined when it couldn't be read. */
 function useRegistration(): "on" | "off" | "mismatch" | undefined {
-  const s = useTyphoon().session
+  const { session: s, settings } = useTyphoon()
   const key = s.poolPublicKey
-  if (key === undefined) return undefined
+  if (key === undefined || !s.info || !settings.pool || BigInt(settings.pool) !== s.info.pool) return undefined
   if (key === 0n) return "off"
-  return s.info && key !== s.info.viewingPublicKey ? "mismatch" : "on"
+  if (!s.info.viewingPublicKey) return undefined
+  return key !== s.info.viewingPublicKey ? "mismatch" : "on"
 }
 
 /** The selected method, kept in the link (`#/funding?via=private`) so it can be shared and linked to. */
@@ -187,10 +175,10 @@ function ToAgent({ children }: { children?: React.ReactNode }) {
           <span className="text-xs text-muted-foreground">To</span>
           <span className="text-sm font-medium text-pretty">{name}’s private balance</span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="Hidden from others">
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="Private transfer">
           <EyeOffIcon className="size-3.5" aria-hidden />
-          <span className="hidden sm:inline">Hidden from others</span>
-          <span className="sr-only sm:hidden">Hidden from others</span>
+          <span className="hidden sm:inline">Private transfer</span>
+          <span className="sr-only sm:hidden">Private transfer</span>
         </span>
       </div>
       {children}
@@ -211,17 +199,14 @@ function FlowArrow() {
 /** Way 1: public tokens from the owner's wallet, made private for the agent. */
 function DepositPanel({ busy }: { busy: boolean }) {
   const t = useTyphoon()
-  const registration = useRegistration()
   const tokens = knownTokens(t.settings.chainId, t.settings.registry).filter((k) => k.kind !== "receipt")
   const [symbol, setSymbol] = React.useState(tokens[0]?.symbol ?? "")
   const [amount, setAmount] = React.useState("")
   const token = tokens.find((k) => k.symbol === symbol)
   // Only this agent's funding shows here; one running for another agent still blocks a second one.
   const funding = t.funding?.vault === t.session.vault ? t.funding : undefined
-  const wbnb = isBnb(t.settings.chainId) && symbol === "WBNB"
-  // Re-read after a transfer or a cancelled second approval following a successful wrap.
   const balanceKey = `${t.settings.chainId}:${t.session.owner}:${symbol}:${funding?.state ?? "idle"}`
-  const [balance, setBalance] = React.useState<{ key: string; value?: string; wrappable: bigint }>()
+  const [balance, setBalance] = React.useState<{ key: string; value?: string }>()
   const current = balance?.key === balanceKey ? balance : undefined
   const have = current?.value
   const read = React.useRef(t)
@@ -230,22 +215,12 @@ function DepositPanel({ busy }: { busy: boolean }) {
   })
   React.useEffect(() => {
     if (!token) return
-    let request = 0
-    const refresh = async () => {
-      const id = ++request
-      const [value, wrappable] = await Promise.all([
-        read.current.walletBalance(token.address),
-        wbnb ? read.current.wrappableBnb?.().catch(() => 0n) ?? 0n : 0n,
-      ])
-      if (id === request) setBalance({ key: balanceKey, value, wrappable })
-    }
-    void refresh()
-    if (wbnb) window.addEventListener("focus", refresh)
-    return () => {
-      request++
-      window.removeEventListener("focus", refresh)
-    }
-  }, [token, balanceKey, wbnb])
+    let stale = false
+    void read.current.walletBalance?.(token.address).then((value) => {
+      if (!stale) setBalance({ key: balanceKey, value })
+    })
+    return () => { stale = true }
+  }, [token, balanceKey])
   if (!t.canFund)
     return (
       <Alert variant="warning">
@@ -261,37 +236,15 @@ function DepositPanel({ busy }: { busy: boolean }) {
       </Alert>
     )
   const empty = amount.trim() === "" || Number(amount) === 0
-  // The STRK that goes along for the agent's own fees when it holds too little (fund.ts feeTopUp),
-  // shown before the owner approves. Unknown until the fee and the agent's balance are read.
-  const strk = BigInt(STRK_TOKEN)
-  const isStrk = token?.address === strk
-  let added: bigint | undefined
-  try {
-    const input = wbnb ? amount.trim().replace(/^\./, "0.") : amount.trim()
-    added = token && !empty ? parseUnits(input, isStrk ? 18 : (token.decimals ?? 18)) : undefined
-  } catch {
-    added = undefined
+  let over = false
+  if (token && have !== undefined && !empty) {
+    try {
+      const decimals = token.decimals ?? 18
+      over = parseUnits(amount.trim(), decimals) > parseUnits(have, decimals)
+    } catch {
+      // The submit handler reports invalid input.
+    }
   }
-  const heldStrk =
-    registration === "off"
-      ? 0n
-      : t.session.balances !== undefined
-        ? (t.session.balances.find((b) => b.token === strk)?.amount ?? 0n)
-        : undefined
-  const extraStrk =
-    t.session.agentFee !== undefined && heldStrk !== undefined && added !== undefined
-      ? feeTopUp(heldStrk + (isStrk ? added : 0n), t.session.agentFee)
-      : undefined
-  const strkText = (v: bigint) => formatAmount(formatUnits(v, 18))
-  const totalStrk = isStrk && added !== undefined && extraStrk !== undefined ? added + extraStrk : undefined
-  const held = wbnb && have !== undefined ? parseUnits(have, 18) : undefined
-  const shortfall = held !== undefined && added !== undefined && added > held ? added - held : 0n
-  const wrapBnb = shortfall <= (current?.wrappable ?? 0n) ? shortfall : 0n
-  const over = wbnb
-    ? shortfall > wrapBnb
-    : have !== undefined &&
-      amount.trim() !== "" &&
-      Number(totalStrk !== undefined ? formatUnits(totalStrk, 18) : amount) > Number(have)
   const running = funding?.state === "running"
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
@@ -309,7 +262,7 @@ function DepositPanel({ busy }: { busy: boolean }) {
             {have !== undefined && (
               <span className="flex items-center gap-1.5">
                 <span>
-                  In your wallet: <span className="font-medium text-foreground">{wbnb ? `${have} WBNB` : formatAmount(have)}</span>
+                  In your wallet: <span className="font-medium text-foreground">{formatAmount(have)}</span>
                 </span>
                 <Button
                   type="button"
@@ -362,71 +315,37 @@ function DepositPanel({ busy }: { busy: boolean }) {
         <ToAgent />
       </div>
       <p id="fund-amount-hint" className={cn("-mt-2 text-[0.8125rem] text-destructive", !over && "sr-only")}>
-        {over && have !== undefined ? `You have only ${wbnb ? have : formatAmount(have)}\u00a0${symbol}.` : `Enter how much ${symbol} to send.`}
+        {over && have !== undefined ? `You have only ${formatAmount(have)}\u00a0${symbol}.` : `Enter how much ${symbol} to send.`}
       </p>
-      {wbnb && have === undefined && current && (
-        <p role="status" className="text-sm text-destructive">Couldn’t read your WBNB balance. Refresh the page to try again.</p>
-      )}
-      {wrapBnb > 0n && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Your wallet will ask you to wrap {formatUnits(wrapBnb, 18)} test BNB first, then send {amount.trim()} WBNB.
-        </p>
-      )}
-      {extraStrk !== undefined && extraStrk > 0n && (
-        <Alert data-testid="fee-top-up">
-          <WalletIcon />
-          <AlertDescription>
-            {t.vaultLabel} has too little STRK to pay its own fees, so {strkText(extraStrk)}&nbsp;STRK more goes with this deposit
-            {totalStrk !== undefined
-              ? `: ${strkText(totalStrk)}\u00a0STRK leaves your wallet in total.`
-              : `, besides your ${amount.trim()}\u00a0${symbol}.`}{" "}
-            It stays in {t.vaultLabel}’s balance and pays Typhoon’s {strkText(t.session.agentFee!)}&nbsp;STRK fee for this deposit and its next few moves.
-          </AlertDescription>
-        </Alert>
-      )}
       <div className="flex flex-col gap-2.5">
         <Button
           size="lg"
           className="h-11 w-full text-[0.9375rem]"
-          disabled={busy || !token || empty || over || (wbnb && (have === undefined || added === undefined))}
-          onClick={() => token && void t.fundAgent(token.address, amount, wrapBnb)}
+          disabled={busy || !token || empty || over}
+          onClick={() => token && void t.fundAgent?.(token.address, amount)}
         >
           {running && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" data-icon="inline-start" />}
           {running
             ? "Adding funds…"
             : empty
               ? "Enter an amount"
-              : wrapBnb > 0n
-                ? `Wrap BNB and add ${amount.trim()} WBNB`
-                : totalStrk !== undefined && extraStrk
-                  ? `Add ${amount.trim()} ${symbol} (+${strkText(extraStrk)} for fees)`
-                  : `Add ${amount.trim()} ${symbol}`}
+              : `Add ${amount.trim()} ${symbol}`}
         </Button>
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-          {isBnb(t.settings.chainId)
-            ? `Your wallet asks you to approve once or twice, paid in test BNB. ${t.vaultLabel} makes the funds private on its next run; until then they’re public.` +
-              (t.session.vaults?.find((v) => v.index === t.session.vaultIndex)?.linked === false
-                ? ` This deposit is a public transfer from your wallet to ${t.vaultLabel}’s account, so it shows that your wallet funded it. To keep ${t.vaultLabel} unlinked from you, send test WBNB to its account from a wallet that isn’t tied to you.`
-                : "")
-            : "Your wallet asks you to approve once or twice. Each time you add funds, Typhoon takes its 9.5 STRK fee from your agent’s balance; when your agent is low on STRK for its fees, the STRK added for them is shown above before you approve."}
+          Your wallet deposits into STRK20 and sends the same amount privately to the agent in one transaction. The deposit amount and your wallet are public. Review any wallet fees before approving.
         </p>
-        {registration === "off" && (
-          <p className="text-center text-[0.8125rem] text-muted-foreground">
-            Your first deposit also finishes {t.vaultLabel}’s setup.
-          </p>
-        )}
       </div>
       {funding && (
         <div role="status" aria-live="polite" data-testid="fund-progress">
           {funding.state === "running" ? (
-            <ProgressSteps step={funding.step} phases={isBnb(t.settings.chainId) ? BNB_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent)} />
+            <ProgressSteps step={funding.step} phases={DEPOSIT_PHASES} text={depositText(funding.step, funding.agent)} />
           ) : funding.state === "done" ? (
             <Alert variant="success">
               <CircleCheckIcon />
               <AlertDescription>
                 Done, {funding.amount}&nbsp;{funding.symbol} added.{" "}
-                {isBnb(t.settings.chainId) ? `${funding.agent} makes it private on its next run.` : `${funding.agent} can use it now.`}
+                {funding.agent} can use it now.
               </AlertDescription>
             </Alert>
           ) : (
@@ -461,9 +380,11 @@ function PrivatePanel() {
     return (
       <div className="surface flex flex-col items-start gap-4 p-5 sm:p-6">
         <p className="text-sm text-muted-foreground">
-          We couldn’t check whether {name} can receive private transfers. Refresh to try again.
+          We couldn’t verify {name}’s pool registration. Check the connected wallet and try again.
         </p>
-        <RefreshButton busy={checking} onClick={() => void recheck()} />
+        {isBnb(t.settings.chainId) && !s.info?.viewingPublicKey ? (
+          <Button disabled={t.busy.details} onClick={() => void t.loadAgent()}>Verify agent</Button>
+        ) : <RefreshButton busy={checking} onClick={() => void recheck()} />}
       </div>
     )
 
@@ -475,7 +396,8 @@ function PrivatePanel() {
       </div>
     )
 
-  const address = hex(s.vault!)
+  if (registration === "mismatch") return <AgentSetupNotice />
+  const address = isBnb(t.settings.chainId) ? "0x" + s.vault!.toString(16).padStart(40, "0") : hex(s.vault!)
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6">
       <div className="flex flex-col">
@@ -520,8 +442,8 @@ function PrivatePanel() {
 }
 
 const DEPOSIT_NEXT: [string, string][] = [
-  ["You approve in your wallet", "Two or three quick confirmations."],
-  ["Your funds are made private", "Takes about a minute. Nobody else can see the balance."],
+  ["You approve in your wallet", "Review the deposit and private transfer together."],
+  ["Your funds are made private", "STRK20 settles both actions together."],
   ["Ready to spend", "Only within the guardrails you set."],
 ]
 
@@ -541,7 +463,7 @@ function WhatHappens({ method }: { method: FundingMethod }) {
     <Section
       title="What happens next"
       description={
-        method === "deposit" ? "Usually done in 1 to 2\u00a0minutes." : "No deposit needed: your funds stay private the whole way."
+        method === "deposit" ? "Requires a wallet with STRK20 support." : "No deposit needed: your funds stay private the whole way."
       }
     >
       <Steps items={items.map(([title, body]) => ({ title, body }))} />
@@ -556,8 +478,27 @@ function Funding() {
   // One operation at a time, whichever agent it's for.
   const busy = t.funding?.state === "running"
   const elsewhere = t.funding?.state === "running" && t.funding.vault !== t.session.vault ? t.funding : undefined
-  // Registered under another key: notes sent now may be unreadable to the agent. Fund nothing.
-  if (registration === "mismatch") return <AgentSetupNotice />
+  // Legacy deposit links must pass the same registration and network checks.
+  if (isBnb(t.settings.chainId) || registration !== "on")
+    return (
+      <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <PrivatePanel />
+          {(t.session.waitingPublic ?? 0n) > 0n && (
+            <div className="surface p-5"><VaultBalances publicOnly /></div>
+          )}
+        </div>
+        {registration === "on" && (
+          <Section title="Fund through Veil">
+            <Steps items={[
+              { title: "Use a Veil wallet", body: "If your WBNB is public, deposit it into your own Veil balance on BNB Chain testnet first." },
+              { title: "Send a private transfer", body: "Choose the agent as the recipient inside Veil. Never send WBNB directly to its address." },
+              { title: "Check the private balance", body: "Refresh the agent’s balance after settlement." },
+            ]} />
+          </Section>
+        )}
+      </div>
+    )
   return (
     <TabsPrimitive.Root
       value={method}

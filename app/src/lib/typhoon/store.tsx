@@ -63,7 +63,6 @@ import {
   type NetworkConfig,
   normalizeChainId,
   paymasterUrl,
-  proverUrl,
 } from "./deployments"
 import { ownerSignedOnly, relay } from "./paymaster"
 // The funding flow (and the STRK20 SDK it loads) is fetched only when the owner adds funds.
@@ -224,8 +223,6 @@ export interface Session {
   balancesFailed?: boolean
   /** BNB Chain: test WBNB sent to the agent's account that it hasn't made private yet (public until then). */
   waitingPublic?: bigint
-  /** Typhoon's fee per agent transaction, in STRK base units (the registry's `get_agent_fee`). */
-  agentFee?: bigint
   /**
    * What the agent has used of its guardrails and what's left, as of the latest block: the saved
    * guardrails applied to its latest spend record (both decrypted with the viewing key).
@@ -373,15 +370,13 @@ export interface TyphoonState {
   /** Where the current funding stands (undefined when none is running or shown). */
   funding?: FundProgress
   /** Moves `amount` (typed, in tokens) of `token` from the owner's wallet into the agent's private balance. */
-  fundAgent: (token: bigint, amount: string, wrapBnb?: bigint) => Promise<void>
+  fundAgent?: (token: bigint, amount: string) => Promise<void>
   /** How much of `token` the connected wallet holds, in tokens ("12.5"); undefined if unreadable. */
-  walletBalance: (token: bigint) => Promise<string | undefined>
-  /** Native test BNB available for optional wrapping, in wei after the gas reserve. */
-  wrappableBnb?: () => Promise<bigint>
-  /** True when this deployment has a service to prepare deposits (VITE_PROVER_URL). */
+  walletBalance?: (token: bigint) => Promise<string | undefined>
+  /** Whether wallet deposits are available on this network. */
   canFund: boolean
   /** Clears a finished or failed funding from the page. */
-  clearFunding: () => void
+  clearFunding?: () => void
   agentControl: (action: AgentAction) => Promise<void>
   hideHandoff: () => void
 }
@@ -662,15 +657,14 @@ const log = (e: Omit<ActivityEntry, "id" | "at">) => {
 function fundErrorText(e: unknown): string {
   if (e instanceof Error && e.name === "FundError") return e.message
   const text = e instanceof Error ? e.message : String(e)
-  if (/reject|cancel|denied|abort/i.test(text))
-    return "Nothing more was sent: you cancelled in your wallet."
+  if (/reject|cancel|denied/i.test(text))
+    return "You cancelled the request in your wallet."
   if (e instanceof TransactionUnconfirmedError)
     return "We sent it but couldn’t confirm it yet. Check your wallet’s activity before trying again."
-  if (/screen/i.test(text))
-    return "The deposit was refused by the safety check. Nothing was added."
-  if (/fetch|network|timeout|HTTP|ECONN/i.test(text))
-    return "We couldn’t reach the service that prepares the deposit. Try again in a few minutes."
-  return "Something went wrong and the funds weren’t added. Try again, or check your wallet’s activity."
+  if (/unsupported|not supported|method not found|not implemented|4200|-32601/i.test(text))
+    return "This wallet doesn’t support STRK20 deposits. Use a compatible wallet or a private transfer."
+  if (/NOT_REGISTERED/i.test(text)) return "Register your wallet with STRK20 first."
+  return "The deposit could not be confirmed. Check your wallet activity before trying again."
 }
 
 function errorText(e: unknown): string {
@@ -1181,7 +1175,6 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           : undefined
         await showSavedGuardrails()
         if (session.viewingKey) void readBalances()
-        void readAgentFee()
         if (session.viewingKey) void readLimits().then(() => readHistory())
       }
       force()
@@ -1616,17 +1609,6 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       session.guardrailsShown = saved
     } catch {
       // Not readable with this key: the page keeps a fresh draft.
-    }
-  }
-
-  /** Typhoon's fee per agent transaction, read once: the funding page shows the STRK added for it. */
-  async function readAgentFee(): Promise<void> {
-    if (session.agentFee !== undefined || !settings.registry) return
-    try {
-      session.agentFee = (await getAgentFee(rpc(), settings.registry)).amount
-      force()
-    } catch {
-      // Shown without the exact amount until the next refresh.
     }
   }
 
@@ -2219,7 +2201,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
   async function fundAgent(token: bigint, amountText: string): Promise<void> {
     const vault = session.vault
     const info = session.info
-    if (!session.account || vault === undefined || !info || !settings.pool)
+    if (funding?.state === "running" || !session.account || vault === undefined || !info || !settings.pool)
       return
     const symbol = tokenName(`0x${token.toString(16)}`)
     const tag = { vault, agent: vaultName(session.vaultIndex ?? 0) }
@@ -2230,11 +2212,6 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     setBusy((b) => ({ ...b, fund: true }))
     setFunding({ ...tag, state: "running", step: { step: "preparing" } })
     try {
-      const url = proverUrl()
-      if (!url && !paymasterUrl())
-        return fail(
-          "Adding funds from the app isn’t switched on for this network yet."
-        )
       if (info.agentPublicKey === 0n)
         return fail(
           `Set up ${vaultName(session.vaultIndex ?? 0)} first, on the Agents page.`
@@ -2251,40 +2228,27 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
         return fail(`Enter an amount as a number, like 12.5.`)
       }
       if (amount <= 0n) return fail("Enter an amount above 0.")
-      // One signature for the keys (cached in this tab), checked against the vault.
-      if (!session.seed)
-        setFunding({ ...tag, state: "running", step: { step: "wallet-keys" } })
-      const seed = await vaultSeed("fund")
-      if (!seed) return fail("Nothing was sent: the signature was cancelled.")
+      const pool = BigInt(settings.pool)
+      const owner = session.owner
+      const wallet = session.wallet
+      const chain = settings.chainId
+      if (!wallet || owner === undefined || info.pool !== pool || !session.poolPublicKey ||
+          session.poolPublicKey !== info.viewingPublicKey)
+        return fail("Verify this agent’s STRK20 registration first.")
       const provider = rpc()
-      const rpcUrl =
-        settings.rpcUrl ||
-        (provider as unknown as { channel?: { nodeUrl?: string } }).channel
-          ?.nodeUrl ||
-        ""
-      if (!rpcUrl)
-        return fail("We couldn’t reach the network. Try again in a moment.")
-      const account = session.account
-      const { fundVault } = await import("./fund")
-      await fundVault({
-        provider,
-        rpcUrl,
-        wallet: {
-          address: account.address,
-          execute: (calls) => account.execute(calls),
-        },
-        ownerPrivateKey: ownerKeysFromSeed(seed).ownerKey,
-        chainId: settings.chainId,
-        pool: BigInt(settings.pool),
-        registry: BigInt(settings.registry),
-        vault,
-        viewingKey: session.viewingKey!,
-        registered:
-          session.poolPublicKey !== undefined && session.poolPublicKey !== 0n,
-        proverUrl: url,
-        paymasterUrl: paymasterUrl(),
-        token,
-        amount,
+      const { depositToAgent } = await import("./fund")
+      const [currentOwner, currentChain] = await Promise.all([
+        ownerFromWallet(wallet, undefined, true),
+        requestChainId(wallet),
+      ])
+      if (currentOwner !== owner || normalizeChainId(currentChain) !== normalizeChainId(chain))
+        return fail("Reconnect the selected wallet on the correct network.")
+      await depositToAgent({
+        provider, wallet, pool, vault, token, amount,
+        viewingPublicKey: info.viewingPublicKey,
+        stillSelected: () => session.wallet === wallet && session.owner === owner &&
+          session.vault === vault && settings.chainId === chain && BigInt(settings.pool) === pool &&
+          session.poolPublicKey === info.viewingPublicKey && session.info?.viewingPublicKey === info.viewingPublicKey,
         onStep: (step) => setFunding({ ...tag, state: "running", step }),
       }).then((hash) =>
         log({
@@ -2702,7 +2666,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
     fundAgent,
     clearFunding: () => setFunding(undefined),
     walletBalance,
-    canFund: paymasterUrl() !== "",
+    canFund: !!session.wallet,
     agentControl,
     hideHandoff: () => {
       session.handoff = undefined

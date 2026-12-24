@@ -66,8 +66,6 @@ export const TOKEN_ABI = [
   "function balanceOf(address) view returns(uint256)",
   "function decimals() view returns(uint8)",
   "function symbol() view returns(string)",
-  "function deposit() payable",
-  "function transfer(address,uint256) returns(bool)",
 ]
 export const TYPHOON_PROGRAM = deployment.typhoonProgram
 

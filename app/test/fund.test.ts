@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { decryptAgentName, derivePublicKey } from "../src/lib/typhoon/core/index.ts"
-import { FEE_MOVES, createAgentCalls, feeTopUp, fundCalls } from "../src/lib/typhoon/fund.ts"
+import { FEE_MOVES, createAgentCalls, feeTopUp, depositToAgent, fundVault, registerVault, type VaultProofParams } from "../src/lib/typhoon/fund.ts"
 
 const E18 = 10n ** 18n
 const TOKEN = 0x7001n
@@ -9,34 +9,20 @@ const STRK = 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938dn
 const VAULT = 0x7a01n
 const POOL = 0x9001n
 const OWNER_KEY = 0x0e1n
-const OWNER = { chainId: "SN_SEPOLIA", ownerPrivateKey: OWNER_KEY, ownerNonce: 0n }
 
-test("one wallet transaction: tokens to the vault, then the vault approves the pool for the same amount", () => {
-  const amount = 12n * E18 + E18 / 2n
-  const calls = fundCalls({ deposits: [{ token: TOKEN, amount }], vault: VAULT, pool: POOL, ...OWNER })
-  assert.equal(calls.length, 2)
-  assert.equal(calls[0].entrypoint, "transfer")
-  assert.equal(BigInt(calls[0].contractAddress), TOKEN)
-  assert.deepEqual((calls[0].calldata as string[]).map(BigInt), [VAULT, amount, 0n])
-  assert.equal(BigInt(calls[1].contractAddress), VAULT)
-  const inner = (calls[1].calldata as string[]).map(BigInt)
-  assert.ok(inner.includes(POOL) && inner.includes(amount), "the vault’s approve names the pool and the amount")
-})
-
-test("STRK for the agent's fees rides in the same transaction, approved in the same vault call", () => {
-  const calls = fundCalls({
-    deposits: [
-      { token: TOKEN, amount: E18 },
-      { token: STRK, amount: 3n * E18 },
-    ],
-    vault: VAULT,
-    pool: POOL,
-    ...OWNER,
-  })
-  assert.equal(calls.length, 3)
-  assert.deepEqual((calls[1].calldata as string[]).map(BigInt), [VAULT, 3n * E18, 0n])
-  assert.equal(BigInt(calls[1].contractAddress), STRK)
-  assert.equal(calls[2].entrypoint, "execute")
+test("neither funding nor registration can send tokens or fee top-ups to the vault", async () => {
+  let sends = 0
+  const params = {
+    provider: {
+      callContract: async ({ entrypoint }: { entrypoint: string }) =>
+        entrypoint === "get_agent_fee" ? [STRK, E18, 1n] : [0n],
+    },
+    wallet: { address: "0x123", execute: async () => { sends++ } },
+    vault: VAULT, pool: POOL, registry: REGISTRY,
+  } as unknown as VaultProofParams
+  await assert.rejects(fundVault({ ...params, token: TOKEN, amount: E18, registered: false }), /Public funding is disabled/)
+  await assert.rejects(registerVault(params), /Public funding is disabled/)
+  assert.equal(sends, 0)
 })
 
 test("STRK for the fees only when the vault runs low, then enough for a few moves, in whole STRK", () => {
@@ -90,4 +76,42 @@ test("a linked agent names the owner's wallet in its creation", () => {
     ownerAddress: WALLET,
   })
   assert.equal(BigInt((calls[0].calldata as string[])[1]), WALLET)
+})
+
+test("STRK20 checks registration again and requests only an atomic wallet deposit and private transfer", async () => {
+  let key = 0n
+  let selected = true
+  const requests: unknown[] = []
+  const provider = {
+    callContract: async ({ entrypoint, calldata }: { entrypoint: string; calldata: string[] }) => {
+      assert.equal(entrypoint, "get_public_key")
+      assert.equal(BigInt(calldata[0]), VAULT)
+      return [String(key)]
+    },
+    waitForTransaction: async (hash: string) => ({ isSuccess: () => hash === "0xabc" }),
+  } as unknown as VaultProofParams["provider"]
+  const params = {
+    provider,
+    wallet: { request: async (req: unknown) => { requests.push(req); return { transaction_hash: "0xabc" } } },
+    pool: POOL, vault: VAULT, token: TOKEN, amount: 17n, viewingPublicKey: 123n,
+    stillSelected: () => selected, onStep: () => {},
+  }
+  await assert.rejects(depositToAgent(params), /registration/)
+  key = 321n
+  await assert.rejects(depositToAgent(params), /registration/)
+  key = 123n
+  selected = false
+  await assert.rejects(depositToAgent(params), /changed/)
+  assert.equal(requests.length, 0)
+  selected = true
+  assert.equal(await depositToAgent(params), "0xabc")
+  assert.deepEqual(requests, [{
+    type: "wallet_strk20InvokeTransaction",
+    params: { actions: [
+      { type: "deposit", token: "0x7001", amount: "0x11" },
+      { type: "transfer", token: "0x7001", amount: "0x11", recipient: "0x7a01" },
+    ] },
+  }])
+  const unsupported = { request: async () => { throw new Error("method not found") } }
+  await assert.rejects(depositToAgent({ ...params, wallet: unsupported }), /method not found/)
 })

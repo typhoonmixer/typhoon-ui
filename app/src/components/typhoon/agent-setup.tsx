@@ -125,7 +125,7 @@ export function AgentSetupNotice() {
         <AlertDescription>
           <span>
             <strong className="font-semibold">Don’t send money to {name} yet.</strong> Its private payments were set up
-            with a different key than the one {name} has, so it might not be able to spend it. See the{" "}
+            with a key we couldn’t verify for {name}, so it might not be able to spend it. See the{" "}
             <a href={import.meta.env.BASE_URL + "docs/VAULT.md"} target="_blank" rel="noreferrer" className="underline underline-offset-4">
               technical guide
             </a>
@@ -135,7 +135,6 @@ export function AgentSetupNotice() {
       </Alert>
     )
 
-  // Not on yet: the agent turns them on itself the first time it runs. Nothing for the owner to do.
   return (
     <Panel
       className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:p-6"
@@ -149,7 +148,7 @@ export function AgentSetupNotice() {
         <div className="flex min-w-0 flex-col gap-1">
           <h3 className="text-[0.9375rem] leading-6 font-semibold">Private payments: waiting for {name}</h3>
           <p className="max-w-[60ch] text-sm text-muted-foreground">
-            {name} turns on private payments by itself the first time it runs. There’s nothing for you to do.
+            Run {name} with its setup file to register for private payments. Then check again before sending funds.
           </p>
         </div>
       </div>

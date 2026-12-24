@@ -1,29 +1,5 @@
-// Funding an agent from the app: the owner's public tokens go into the vault's private balance,
-// with no code for the owner to run, and no gas account: Typhoon's paymaster sends every
-// transaction. The same steps as the e2e test's owner shield (e2e/sepolia/run.ts, "shield"), in
-// the browser:
-//   1. one wallet transaction: the tokens to the vault, and the vault approving the pool for them
-//      (ownerCalls.vaultExecute, signed with the vault's owner key). When the vault's private STRK
-//      runs low, STRK for the fees rides along (`feeTopUp`): every agent move, and every owner
-//      transaction the paymaster sends, pays Typhoon's fee out of it.
-//   2. wait until that transaction is 10 blocks old: the proof reads the vault as of latest - 10
-//   3. the owner key's approval of the deposit (TyphoonOwnerSigner, in the browser: no wallet
-//      prompt), which the proof checks; registering the vault in the pool rides in the same proof
-//      when it isn't yet
-//   4. a deposit is always screened by the pool, so the proof is made remotely: by default the
-//      transaction goes unproven to Typhoon's paymaster (`POST /prove`), which has it proven and
-//      screened by the Starknet Foundation's prover through Starkscan with its own key; or by
-//      the app's own proving service when VITE_PROVER_URL names one (the JSON-RPC
-//      `starknet_proveTransaction` StarkWare's service answers). Typhoon's paymaster sends it
-//      (paymaster.ts `settle`): it pays the gas and the pool's fee; the proof pays Typhoon's fee
-//      to the treasury out of the STRK it deposits (or the vault's private STRK).
-// `registerVault` turns on private payments (the vault's viewing key in the pool) with only the
-// STRK for the fees as its deposit, so the vault can receive private transfers before it's ever
-// funded. Creating an agent runs it straight after the vault is made (store.tsx `createVault`).
-// The vault's owner key (`ownerKeyFromSeed`) comes from the connect signature and never leaves
-// the browser; the wallet only sends tokens.
-// Imports are relative with extensions so `node` can run this file as is (test/fund-sepolia.ts).
-
+// Agent creation, private balances and settlement of previously approved deposits.
+// No wallet transfers to the vault, including STRK fee advances.
 import {
   createPrivateTransfers,
   ProvingServiceProofProvider,
@@ -35,6 +11,7 @@ import {
   TyphoonOwnerSigner,
   confirmTransaction,
   getAgentFee,
+  getPoolPublicKey,
   ownerCalls,
   type AgentFee,
 } from "./core/index.ts"
@@ -62,7 +39,7 @@ export type FundStep =
   | { step: "finishing" }
   | { step: "done"; hash: string }
 
-/** The wallet only sends tokens: every owner approval is signed with the owner key. */
+/** Legacy script input. Settlement never calls the wallet. */
 export interface OwnerWallet {
   address: string
   execute(calls: Call[]): Promise<{ transaction_hash: string }>
@@ -102,9 +79,7 @@ export interface FundParams extends VaultProofParams {
 export const FEE_MOVES = 4n
 const STRK = BigInt(STRK_TOKEN)
 const ONE_STRK = 10n ** 18n
-const U128 = (1n << 128n) - 1n
 const h = (x: bigint) => num.toHex(x)
-const u256 = (x: bigint) => [h(x & U128), h(x >> 128n)]
 
 /** A plain-words failure the page shows as is. */
 export class FundError extends Error {
@@ -118,6 +93,45 @@ export class RegisterError extends FundError {
     super(message)
     this.cancelled = cancelled
   }
+}
+
+/** Only the wallet handles the depositor's privacy keys. Both actions settle atomically. */
+export async function depositToAgent(p: {
+  provider: RpcProvider
+  wallet: { request(call: { type: string; params?: unknown }): Promise<unknown> }
+  pool: bigint
+  vault: bigint
+  viewingPublicKey: bigint
+  token: bigint
+  amount: bigint
+  stillSelected: () => boolean
+  onStep: (step: FundStep) => void
+}): Promise<string> {
+  if (p.amount <= 0n || p.token <= 0n || p.vault <= 0n || p.pool <= 0n)
+    throw new FundError("Invalid deposit details.")
+  const key = await getPoolPublicKey(p.provider, p.pool, p.vault)
+  if (!key || key !== p.viewingPublicKey)
+    throw new FundError("The agent’s STRK20 registration could not be verified. No request was sent.")
+  if (!p.stillSelected())
+    throw new FundError("The agent, account or network changed. Check your selection.")
+  const token = h(p.token)
+  const amount = h(p.amount)
+  p.onStep({ step: "wallet-send" })
+  const result = await p.wallet.request({
+    type: "wallet_strk20InvokeTransaction",
+    params: {
+      actions: [
+        { type: "deposit", token, amount },
+        { type: "transfer", token, amount, recipient: h(p.vault) },
+      ],
+    },
+  })
+  const hash = (result as { transaction_hash?: unknown } | null)?.transaction_hash
+  if (typeof hash !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(hash) || !BigInt(hash))
+    throw new FundError("No transaction hash was returned. Check your wallet activity before trying again.")
+  p.onStep({ step: "finishing" })
+  await confirmTransaction(p.provider, hash)
+  return hash
 }
 
 export async function tokenBalance(
@@ -143,40 +157,6 @@ export function feeTopUp(held: bigint, agentFee: bigint): bigint {
   if (held >= 2n * agentFee) return 0n
   const short = agentFee + FEE_MOVES * agentFee - held
   return ((short + ONE_STRK - 1n) / ONE_STRK) * ONE_STRK
-}
-
-/**
- * The calls of the one wallet transaction (step 1): each token to the vault, and the vault
- * approving the pool for them (one owner-signed `execute`).
- */
-export function fundCalls(p: {
-  /** Token and amount, at most one entry per token. */
-  deposits: { token: bigint; amount: bigint }[]
-  vault: bigint
-  pool: bigint
-  chainId: string
-  ownerPrivateKey: bigint
-  /** The vault's `get_owner_nonce`. */
-  ownerNonce: bigint
-}): Call[] {
-  return [
-    ...p.deposits.map((d) => ({
-      contractAddress: h(d.token),
-      entrypoint: "transfer",
-      calldata: [h(p.vault), ...u256(d.amount)],
-    })),
-    ownerCalls.vaultExecute({
-      chainId: p.chainId,
-      ownerPrivateKey: p.ownerPrivateKey,
-      vault: p.vault,
-      nonce: p.ownerNonce,
-      calls: p.deposits.map((d) => ({
-        contractAddress: h(d.token),
-        entrypoint: "approve",
-        calldata: [h(p.pool), ...u256(d.amount)],
-      })),
-    }),
-  ]
 }
 
 /** The calls of the wallet transaction that creates an agent: the registry's `create_vault`. */
@@ -245,36 +225,12 @@ async function privateStrk(p: VaultProofParams): Promise<bigint> {
   return balances.find((b) => b.token === STRK)?.amount ?? 0n
 }
 
-/**
- * Step 1, and the wait of step 2: sends the deposits to the vault in one wallet transaction,
- * unless an earlier attempt that stopped after it left them there (then nothing is sent twice),
- * and returns the block the proof may read from.
- */
-async function sendDeposits(
-  p: VaultProofParams,
-  deposits: { token: bigint; amount: bigint }[],
-  step: (s: FundStep) => void,
-  insufficient: string
-): Promise<number | undefined> {
-  const resume = (await Promise.all(deposits.map((d) => parked(p, d.token, d.amount)))).every(Boolean)
-  if (resume) return undefined
-  const owner = BigInt(p.wallet.address)
-  for (const d of deposits) {
-    if ((await tokenBalance(p.provider, d.token, owner)) < d.amount) throw new FundError(insufficient)
+/** Only finish previously funded, approved deposits. Never source a shortfall from the owner. */
+async function requireParked(p: VaultProofParams, deposits: { token: bigint; amount: bigint }[]) {
+  const ready = await Promise.all(deposits.map((d) => parked(p, d.token, d.amount)))
+  if (!ready.every(Boolean)) {
+    throw new FundError("Public funding is disabled. Use a private STRK20 transfer after registration.")
   }
-  const calls = fundCalls({
-    deposits,
-    vault: p.vault,
-    pool: p.pool,
-    chainId: p.chainId,
-    ownerPrivateKey: p.ownerPrivateKey,
-    ownerNonce: await ownerNonce(p.provider, p.vault),
-  })
-  step({ step: "wallet-send" })
-  const { transaction_hash } = await p.wallet.execute(calls)
-  step({ step: "sending" })
-  const receipt = await confirmTransaction(p.provider, transaction_hash)
-  return Number((receipt as unknown as { block_number: number }).block_number)
 }
 
 /** Waits until `from` is 10 blocks old (the proof reads latest - 10); returns the proving block. */
@@ -294,48 +250,31 @@ async function provingBlockAfter(
   return (await p.provider.getBlockNumber()) - 10
 }
 
+/** Legacy settlement only, never transfer funds to an agent or register on deposit. */
 export async function fundVault(p: FundParams): Promise<string> {
+  if (!p.registered || !(await getPoolPublicKey(p.provider, p.pool, p.vault)))
+    throw new FundError("Register the agent first. Public funding is disabled.")
   const step = p.onStep ?? (() => {})
   step({ step: "preparing" })
   const [fee, held] = await Promise.all([
     getAgentFee(p.provider, p.registry),
-    p.registered ? privateStrk(p) : Promise.resolve(0n),
+    privateStrk(p),
   ])
   const isStrk = p.token === STRK
   const topUp = feeTopUp(held + (isStrk ? p.amount : 0n), fee.amount)
   const deposits = isStrk
     ? [{ token: STRK, amount: p.amount + topUp }]
     : [{ token: p.token, amount: p.amount }, ...(topUp > 0n ? [{ token: STRK, amount: topUp }] : [])]
-  const sentAt = await sendDeposits(
-    p,
-    deposits,
-    step,
-    topUp > 0n
-      ? `Your wallet doesn’t hold enough for this and about ${formatWhole(topUp)} STRK for the agent’s fees.`
-      : "Your wallet doesn’t hold that much of this token."
-  )
+  await requireParked(p, deposits)
   try {
-    const block = await provingBlockAfter(p, sentAt, step)
-    return await proveAndSettle(p, block, fee, step, deposits, !p.registered)
+    const block = await provingBlockAfter(p, undefined, step)
+    return await proveAndSettle(p, block, fee, step, deposits, false)
   } catch (e) {
     if (e instanceof FundError) throw e
-    // The tokens left the wallet; only making them private failed. Say so, in plain words.
-    throw new FundError(
-      "Your tokens reached the agent’s vault, but making them usable failed. Add the same amount again in a few minutes to finish (they won’t be sent twice)."
-    )
+    throw new FundError("Settlement failed. The existing tokens may still be public. Do not resend them.")
   }
 }
 
-const formatWhole = (strk: bigint) => (strk / ONE_STRK).toString()
-
-/**
- * Turns on private payments for the vault: the owner-signed registration of its viewing key in the
- * pool (STRK20 `SetViewingKey`, and the vault's channel to itself), with the STRK for the fees as
- * its only deposit (one wallet transaction sends it; none when an earlier attempt left it in the
- * vault); Typhoon's fee comes out of it. After it, anyone can send the vault a private transfer.
- * `readyFrom`: the block the vault was created in, when it was just created. The proof reads the
- * pool and the vault as of 10 blocks behind the tip, so it waits until the vault is that old.
- */
 export async function registerVault(
   p: VaultProofParams & { readyFrom?: number }
 ): Promise<string> {
@@ -344,17 +283,9 @@ export async function registerVault(
   const fee = await getAgentFee(p.provider, p.registry)
   const topUp = feeTopUp(0n, fee.amount)
   const deposits = topUp > 0n ? [{ token: STRK, amount: topUp }] : []
-  let sentAt: number | undefined
   try {
-    sentAt = deposits.length
-      ? await sendDeposits(p, deposits, step, `Your wallet needs about ${formatWhole(topUp)} STRK for the agent’s fees.`)
-      : undefined
-  } catch (e) {
-    throw registerFailure(e)
-  }
-  const from = sentAt === undefined ? p.readyFrom : Math.max(sentAt, p.readyFrom ?? 0)
-  try {
-    const block = await provingBlockAfter(p, from, step)
+    await requireParked(p, deposits)
+    const block = await provingBlockAfter(p, p.readyFrom, step)
     return await proveAndSettle(p, block, fee, step, deposits, true)
   } catch (e) {
     throw registerFailure(e)
@@ -377,7 +308,7 @@ function registerFailure(e: unknown): FundError {
 }
 
 /**
- * Steps 3 and 4: the owner's signature over the deposits (and the registration) and Typhoon's fee
+ * The owner's signature over the deposits (and the registration) and Typhoon's fee
  * to the treasury, the proof, and the paymaster sending it (it pays the gas and the pool's fee,
  * and sends only what pays Typhoon's).
  */

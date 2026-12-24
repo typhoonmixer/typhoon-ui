@@ -85,7 +85,7 @@ function useSteps(): Step[] {
     },
     unfinished
       ? {
-          title: `${name} turns on private payments by itself the first time it runs`,
+          title: `${name} needs to register for private payments using the setup file`,
           done: false,
           action: {
             label: "Check again",
@@ -239,10 +239,7 @@ export function WalletIntro({connect,busy,status}: {
   status?: React.ReactNode
 }) {
   const bnb = isBnb(useTyphoon().settings.chainId)
-  // On BNB Chain the owner's deposit is a public transfer; the agent then makes it private.
-  const access: typeof WHO_SEES = bnb
-    ? [...WHO_SEES.slice(0, 2), { who: "Everyone else", rules: [false, "Scrambled"], money: [false, "Scrambled once your agent makes a deposit private"] }]
-    : WHO_SEES
+  const access = WHO_SEES
   return (
     <div className="flex flex-col gap-6">
       <WalletBanner>
@@ -287,7 +284,7 @@ export function WalletIntro({connect,busy,status}: {
             Who can see what
           </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            {bnb ? "Your agent’s balance and rules stay private. The deposits you send it are public until it makes them private." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
+            {bnb ? "Use Veil private transfers to fund your agent. Direct WBNB transfers are public." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
           </p>
         </div>
         <ul className="surface flex flex-col sm:hidden">
@@ -384,7 +381,7 @@ function Activity({ entries }: { entries: ActivityEntry[] }) {
         <div className="mx-5 mb-5 flex min-h-36 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-6 py-8 text-center">
           <p className="text-sm font-medium">Nothing yet</p>
           <p className="max-w-[34ch] text-[0.8125rem] text-muted-foreground">
-            Changes you approve in your wallet, like adding funds or saving guardrails, show up here.
+            Changes you approve in your wallet, like saving guardrails, show up here.
           </p>
         </div>
       ) : (

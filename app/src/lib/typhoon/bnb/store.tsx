@@ -12,14 +12,12 @@ import {
   ZeroAddress,
   type Wallet,
   getAddress,
-  parseUnits as parseEth,
   type Eip1193Provider,
   type JsonRpcSigner,
 } from "ethers"
 
 import { type AvatarCode, decodeProfile, defaultAvatar, encodeProfile } from "@/lib/agent-profile"
 import { BNB_TESTNET } from "@/lib/network-choice"
-import { formatUnits } from "@/lib/units"
 import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails } from "../core/guardrails.ts"
 import { computeLimits } from "../core/limits.ts"
 import type { Contact } from "../core/contacts.ts"
@@ -31,7 +29,6 @@ import {
   type ActivityEntry,
   type AgentAction,
   type CreateProgress,
-  type FundProgress,
   type Session,
   type Status,
   type StatusKey,
@@ -81,7 +78,7 @@ import {
   viewingCommitment,
   viewingKeyOf,
 } from "./chain"
-import { PoolReader, httpRpc, spendableBalance } from "./veil/index.js"
+import { PoolReader, httpRpc, publicViewingKey, spendableBalance } from "./veil/index.js"
 import { readSeed, seedStorageKey, writeSeed } from "../saved-seed"
 
 // The connect signature is kept in this browser per wallet, chain and registry, exactly as on
@@ -212,7 +209,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   React.useSyncExternalStore(subscribe, () => version)
   const [status, setStatusState] = React.useState<Partial<Record<StatusKey, Status>>>({})
   const [busy, setBusy] = React.useState<Partial<Record<StatusKey, boolean>>>({})
-  const [funding, setFunding] = React.useState<FundProgress>()
   const loadId = React.useRef(0)
   const [creation, setCreation] = React.useState<CreateProgress>()
   const [loading, setLoading] = React.useState(false)
@@ -336,7 +332,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         registryRead.getContacts(found),
         registryRead.agentsPaused(),
         readProvider.getBlockNumber(),
-        read(POOL, POOL_ABI).viewingPublicKeys(BigInt(found)),
+        read(POOL, POOL_ABI).viewingPublicKeys(BigInt(found)).catch(() => undefined),
         read(WBNB, TOKEN_ABI).balanceOf(found),
       ])
     const k = seed ? viewingKeyOf(seed) : undefined
@@ -347,7 +343,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     if (fresh) {
       session = { owner: session.owner, seed: session.seed, draft: freshDraft(), creatingVault: session.creatingVault }
       extra = { wallet: owner, seedHex: root }
-      setFunding(undefined)
       setStatusState({})
     }
     extra.vaultAddress = found
@@ -360,12 +355,12 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     session.currentBlock = BigInt(block)
     session.version = entry.guardrailsVersion
     session.registryState = { agentsPaused }
-    session.poolPublicKey = BigInt(poolKey)
+    session.poolPublicKey = poolKey === undefined ? undefined : BigInt(poolKey)
     session.info = {
       owner: BigInt(extra.ownerKey?.address ?? owner),
       registry: BigInt(REGISTRY),
       pool: BigInt(POOL),
-      viewingPublicKey: BigInt(poolKey),
+      viewingPublicKey: keyOk ? publicViewingKey(k) : 0n,
       agentPublicKey: BigInt(agent),
       paused,
       ownerNonce: BigInt(nonce),
@@ -507,7 +502,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     const reset = (accounts: unknown) => {
       if (!extra.wallet || (Array.isArray(accounts) && accounts[0]?.toLowerCase() === extra.wallet.toLowerCase())) return
       setCreation(undefined)
-      setFunding(undefined)
       setStatusState({})
       session = { draft: freshDraft() }
       extra = {}
@@ -539,7 +533,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     extra = {}
     activity = []
     setStatusState({})
-    setFunding(undefined)
     setCreation(undefined)
     force()
   }
@@ -896,63 +889,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function walletBalance(token: bigint): Promise<string | undefined> {
-    const owner = extra.wallet
-    if (!owner) return undefined
-    try {
-      const address = getAddress(`0x${token.toString(16).padStart(40, "0")}`)
-      const held = BigInt(await read(address, TOKEN_ABI).balanceOf(owner))
-      return formatUnits(held, tokenDecimals(token))
-    } catch {
-      return undefined
-    }
-  }
-
-  async function wrappableBnb(): Promise<bigint> {
-    if (!extra.wallet) return 0n
-    const native = await readProvider.getBalance(extra.wallet)
-    const reserve = parseEth("0.002", 18)
-    return native > reserve ? native - reserve : 0n
-  }
-
-  /** Only wrap the shortfall the owner saw before clicking the funding button. */
-  async function fundAgent(token: bigint, amount: string, wrapBnb = 0n): Promise<void> {
-    const vault = extra.vaultAddress
-    if (!vault || session.vault === undefined) return
-    const name = selectedLabel() ?? defaultVaultLabel(0)
-    const ref = { vault: session.vault, agent: name }
-    try {
-      setFunding({ ...ref, state: "running", step: { step: "preparing" } })
-      const address = getAddress(`0x${token.toString(16).padStart(40, "0")}`)
-      const value = parseEth(amount.trim(), tokenDecimals(token))
-      if (value <= 0n) throw new Error("Enter an amount above zero.")
-      const s = await signer()
-      const contract = new Contract(address, TOKEN_ABI, s)
-      const held = BigInt(await contract.balanceOf(await s.getAddress()))
-      if (address === WBNB && held < value) {
-        if (value - held !== wrapBnb || wrapBnb > await wrappableBnb()) {
-          throw new Error("Your wallet balance changed. Review the updated amount before trying again.")
-        }
-        setFunding({ ...ref, state: "running", step: { step: "wallet-send" } })
-        const wrap = await contract.deposit({ value: wrapBnb })
-        setFunding({ ...ref, state: "running", step: { step: "sending" } })
-        await wrap.wait()
-      } else if (held < value) throw new Error("Your wallet doesn’t hold that much.")
-      setFunding({ ...ref, state: "running", step: { step: "wallet-send" } })
-      const tx = await contract.transfer(vault, value)
-      setFunding({ ...ref, state: "running", step: { step: "sending" } })
-      const receipt = await tx.wait()
-      if (!receipt || receipt.status !== 1) throw new Error("The transfer didn’t go through. Nothing changed.")
-      setFunding({ ...ref, state: "running", step: { step: "finishing" } })
-      await load()
-      const symbol = tokenName(`0x${token.toString(16)}`)
-      setFunding({ ...ref, state: "done", amount: amount.trim(), symbol })
-      log({ label: `Added ${amount.trim()} ${symbol}`, kind: "ok", hash: tx.hash })
-    } catch (e) {
-      setFunding({ ...ref, state: "error", message: errorText(e) })
-    }
-  }
-
   function tokenDecimals(token: bigint): number {
     const hex = `0x${token.toString(16)}`
     const l = tokenLookups.get(hex)
@@ -1060,12 +996,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     readHistory,
     historyReading,
     saveGuardrails,
-    funding,
-    fundAgent,
-    walletBalance,
-    wrappableBnb,
-    canFund: true,
-    clearFunding: () => setFunding(undefined),
+    canFund: false,
     agentControl,
     hideHandoff: () => {
       session.handoff = undefined
