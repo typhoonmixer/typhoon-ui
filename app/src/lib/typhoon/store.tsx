@@ -223,8 +223,6 @@ export interface Session {
   balances?: AgentBalance[]
   /** True when the private balance couldn't be read. */
   balancesFailed?: boolean
-  /** BNB Chain: test WBNB sent to the agent's account that it hasn't made private yet (public until then). */
-  waitingPublic?: bigint
   /**
    * What the agent has used of its guardrails and what's left, as of the latest block: the saved
    * guardrails applied to its latest spend record (both decrypted with the viewing key).

@@ -163,8 +163,6 @@ interface BnbExtra {
   savedContacts?: string[]
   /** The next history read's oldest block, for "older". */
   historyFrom?: number
-  /** Funds sent to the vault that the agent has not made private yet. */
-  waiting?: bigint
   /** A private agent's owner key (`ownerWalletOf`); undefined for an agent linked to the wallet. */
   ownerKey?: Wallet
 }
@@ -340,7 +338,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     const { address: found, ownerKey } = vaults[index]
     const { entry, seed, vault, agent, gv, commitment } = summaries[index]
     const { paused } = entry
-    const [linked, nonce, policyHash, [salt, counters], encrypted, contactWords, agentsPaused, block, poolKey, publicWbnb] =
+    const [linked, nonce, policyHash, [salt, counters], encrypted, contactWords, agentsPaused, block, poolKey] =
       await Promise.all([
         vault.linkedWallet(),
         vault.ownerNonce(),
@@ -351,7 +349,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         registryRead.agentsPaused(),
         readProvider.getBlockNumber(),
         read(POOL, POOL_ABI).viewingPublicKeys(BigInt(found)).catch(() => undefined),
-        read(WBNB, TOKEN_ABI).balanceOf(found),
       ])
     const k = seed ? viewingKeyOf(seed) : undefined
     const keyOk = k !== undefined && viewingCommitment(k) === commitment
@@ -398,8 +395,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       commitment: BigInt(policyHash),
       ciphertext: Array.from({ length: Math.floor((bytes.length - 26) / 64) }, (_, i) => BigInt("0x" + bytes.slice(26 + 64 * i, 90 + 64 * i))),
     }
-    extra.waiting = BigInt(publicWbnb)
-    session.waitingPublic = extra.waiting
     session.viewingKeyError = seed && !keyOk
       ? "This vault uses a different viewing key. Signing again won’t open its private balance or guardrails."
       : undefined
@@ -1105,9 +1100,4 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
   return <TyphoonContext.Provider value={value}>{children}</TyphoonContext.Provider>
 }
 
-/** Funds the owner sent to the vault that its agent hasn't made private yet (BNB only). */
-export function useWaitingFunds(): bigint | undefined {
-  React.useSyncExternalStore(subscribe, () => version)
-  return extra.waiting
-}
 
