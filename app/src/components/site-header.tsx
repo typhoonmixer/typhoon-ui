@@ -28,6 +28,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PAGE_TITLES } from "@/components/app-sidebar"
 import { AgentAvatar } from "@/components/typhoon/agent-avatar"
 import { AgentSwitchMenu } from "@/components/typhoon/agent-switch"
+import { isBnb } from "@/lib/network-choice"
 import { type Page } from "@/lib/router"
 import { networkName } from "@/lib/typhoon/deployments"
 import { hex, short } from "@/lib/typhoon/format"
@@ -175,9 +176,12 @@ function WalletMenu() {
 
 export function SiteHeader({ page }: { page: Page }) {
   const t = useTyphoon()
-  const otherChain = t.connected && t.settings.chainId !== "SN_MAIN" ? networkName(t.settings.chainId) : undefined
+  // Only a Starknet wallet on another chain needs a wallet switch. Leaving BNB
+  // uses the menu's URL navigation so the app loads the Starknet provider.
+  const { chainId } = t.settings
+  const otherChain = t.connected && !isBnb(chainId) && chainId !== "SN_MAIN" ? networkName(chainId) : undefined
   return <DashboardHeader breadcrumbs={<Breadcrumbs page={page} />} wallet={<WalletMenu />}
-    network={<NetworkMenu otherChain={otherChain} onMainnet={() => void t.switchToMainnet()}
+    network={<NetworkMenu otherChain={otherChain} onMainnet={otherChain ? () => void t.switchToMainnet() : undefined}
       dirty={t.session.draftDirty} locked={t.switching || Object.values(t.busy).some(Boolean)} />} />
 }
 
