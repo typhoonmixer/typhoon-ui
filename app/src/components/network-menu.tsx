@@ -11,6 +11,21 @@ import { bnbSelected } from "@/lib/network-choice"
 
 export { bnbSelected }
 
+const LOGOS = ["networks/starknet.webp", "networks/bnb.svg"]
+
+function ChainLogo({ index }: { index: number }) {
+  return (
+    <img
+      src={import.meta.env.BASE_URL + LOGOS[index]}
+      alt=""
+      width={16}
+      height={16}
+      className="size-4 shrink-0 rounded-full"
+      draggable={false}
+    />
+  )
+}
+
 export function NetworkMenu({
   locked = false,
   otherChain,
@@ -34,7 +49,7 @@ export function NetworkMenu({
           disabled={locked}
           className="gap-1 px-2"
         >
-          <GlobeIcon className="sm:hidden md:block" />
+          {selected >= 0 ? <ChainLogo index={selected} /> : <GlobeIcon className="sm:hidden md:block" />}
           <span className="hidden md:inline">
             {otherChain ?? choices[selected]}
           </span>
@@ -68,8 +83,9 @@ export function NetworkMenu({
               location.assign(url)
             }}
           >
+            <ChainLogo index={i} />
+            <span className="flex-1 whitespace-nowrap">{label}</span>
             <CheckIcon className={i === selected ? "" : "invisible"} />
-            {label}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
