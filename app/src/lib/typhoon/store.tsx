@@ -202,6 +202,8 @@ export interface Session {
   contacts?: bigint[]
   currentBlock?: bigint
   viewingKey?: bigint
+  /** The wallet signature is present but cannot open this vault's private data. */
+  viewingKeyError?: string
   /**
    * The owner's vault-keys signature (r, s): re-derives every key of every vault (with
    * `forVault`). Tab memory only.

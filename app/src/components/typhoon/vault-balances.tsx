@@ -84,6 +84,7 @@ function PrivateBalances({ hidden, visibility, secondary, action }: {
   const t = useTyphoon()
   const s = t.session
   const rows = s.balances
+  if (s.viewingKeyError) return <p className={cn("text-sm", secondary)}>{s.viewingKeyError}</p>
   if (s.poolPublicKey === 0n)
     return <p className={cn("text-sm", secondary)}>{s.waitingPublic !== undefined
       ? "Private balance unavailable until registration."

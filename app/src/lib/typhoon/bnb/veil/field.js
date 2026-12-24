@@ -84,4 +84,3 @@ export function randomNoteSalt() {
     const v = bytesToBigInt(b);
     return v < 2n ? v + 2n : v;
 }
-//# sourceMappingURL=field.js.map

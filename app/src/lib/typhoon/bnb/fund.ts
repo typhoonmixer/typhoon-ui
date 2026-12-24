@@ -1,0 +1,289 @@
+// Funding an agent on BNB Chain testnet as a STRK20 wallet funds one on Starknet: the owner's wallet
+// deposits into its OWN private balance in Veil, then sends the same amount privately to the agent.
+// The agent's vault never receives a public transfer and never deposits for itself.
+//
+//   register   once per wallet: the owner's Veil viewing key (ownerVeilKeyOf, from the connect
+//              signature) goes on the pool, so the owner can hold private notes
+//   deposit    the pool pulls WBNB from the owner's wallet into a note only the owner can spend
+//              (public: the wallet and the amount, as any deposit)
+//   transfer   the owner's note is spent into a note for the agent's vault (private: recipient
+//              and amount are hidden)
+//
+// Each derive: the owner's wallet signs Veil's authorization (personal_sign), the browser proves it
+// in the prover window (prove.html: the wasm prover needs a cross-origin isolated page), and
+// Typhoon's paymaster settles the finished proof, so no settlement transaction comes from the
+// owner's wallet. The private inputs (the viewing key, the hints) never leave the browser: the
+// prover reads only public chain state, and nothing here calls the derive on the RPC node.
+import { Contract, JsonRpcProvider, type JsonRpcSigner, getAddress } from "ethers"
+
+import deployment from "../../bnb-testnet.json" with { type: "json" }
+import type { FundStep } from "../fund"
+import { BNB_PAYMASTER, CHAIN_ID, POOL, RPC_URL, TOKEN_ABI, TYPHOON_PROGRAM, WBNB, ownerVeilKeyOf } from "./chain"
+import {
+  type Eip1193,
+  type OwnerDerive,
+  PoolReader,
+  eip1193Signer,
+  httpRpc,
+  prepareDerive,
+  publicViewingKey,
+  randomFelt,
+  randomNoteSalt,
+  spendableBalance,
+} from "./veil/index.js"
+import type { Statement } from "./veil/prover/index.js"
+
+/** The node the prover reads state proofs from (eth_getProof), as the BNB skill does. It refuses
+ *  batched calls, so the pool reads and hints go to the app's node (RPC_URL). */
+export const PROOF_RPC = "https://api.zan.top/bsc-testnet"
+
+export class BnbFundError extends Error {}
+
+// ---- The prover window ----
+
+type ProveJob = { rpcUrl: string; chainId: string; deployment: Record<string, unknown>; calldata: string; block: string; programHash: string }
+type Out =
+  | { type: "ready"; isolated: boolean }
+  | { type: "log"; n: number; line: string }
+  | { type: "done"; n: number; statement: Statement; envelope: string }
+  | { type: "error"; n: number; message: string }
+
+export interface ProverWindow {
+  prove(job: ProveJob): Promise<{ statement: Statement; envelope: string }>
+  close(): void
+}
+
+/**
+ * Opens the prover window. Call it straight from the click (before any await), or the browser
+ * blocks the pop-up.
+ */
+export function openProverWindow(base: string): ProverWindow {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+  const channel = new BroadcastChannel(`typhoon-prover:${id}`)
+  const opened = window.open(`${base}prove.html#${id}`, `typhoon-prover-${id}`, "popup,width=440,height=360")
+  const blocked = opened === null
+  let n = 0
+  const pending = new Map<number, { resolve: (v: { statement: Statement; envelope: string }) => void; reject: (e: Error) => void }>()
+  let onReady: ((isolated: boolean) => void) | undefined
+  channel.onmessage = (e: MessageEvent<Out>) => {
+    const m = e.data
+    if (m.type === "ready") onReady?.(m.isolated)
+    else if (m.type === "done") pending.get(m.n)?.resolve({ statement: m.statement, envelope: m.envelope })
+    else if (m.type === "error") pending.get(m.n)?.reject(new BnbFundError(proverError(m.message)))
+    if (m.type === "done" || m.type === "error") pending.delete(m.n)
+  }
+  const ready = blocked
+    ? Promise.reject(new BnbFundError("Allow pop-ups for Typhoon: your private proof is made in a small window."))
+    : new Promise<void>((resolve, reject) => {
+        const ping = setInterval(() => channel.postMessage({ type: "ping" }), 500)
+        const timer = setTimeout(() => {
+          clearInterval(ping)
+          reject(new BnbFundError("The proof window didn’t open. Allow pop-ups for Typhoon and try again."))
+        }, 30_000)
+        onReady = (isolated) => {
+          clearInterval(ping)
+          clearTimeout(timer)
+          onReady = undefined
+          if (isolated) resolve()
+          else reject(new BnbFundError("This browser can’t make the private proof. Use a recent Chrome, Edge, Brave or Firefox."))
+        }
+      })
+  ready.catch(() => {})
+  return {
+    async prove(job) {
+      await ready
+      const k = ++n
+      return new Promise((resolve, reject) => {
+        pending.set(k, { resolve, reject })
+        channel.postMessage({ type: "prove", n: k, job })
+      })
+    },
+    close() {
+      channel.postMessage({ type: "close" })
+      channel.close()
+      for (const p of pending.values()) p.reject(new BnbFundError("Stopped."))
+      pending.clear()
+    },
+  }
+}
+
+function proverError(message: string): string {
+  if (/memory|alloc|out of bounds/i.test(message))
+    return "Your browser ran out of memory making the proof. Close other tabs and try again."
+  if (/program hash/i.test(message)) return "Typhoon’s private payments were updated. Refresh the page and try again."
+  if (/HINT_|INSUFFICIENT_BALANCE/.test(message)) return "Your private balance changed while preparing. Try again."
+  return "The private proof couldn’t be made. Try again."
+}
+
+// ---- The flow ----
+
+export interface FundFromWallet {
+  raw: Eip1193
+  signer: JsonRpcSigner
+  /** The connected wallet (checksummed): it deposits and owns the private balance. */
+  owner: string
+  /** The connect signature's seed (`extra.seedHex`). */
+  root: string
+  vault: string
+  amount: bigint
+  prover: ProverWindow
+  onStep: (s: FundStep) => void
+  stillSelected: () => boolean
+}
+
+const provider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20, cacheTimeout: -1 })
+// Gas the wallet keeps when part of the amount is wrapped from BNB.
+export const GAS_RESERVE = 5_000_000_000_000_000n // 0.005 BNB
+
+/** Moves `amount` WBNB from the owner's wallet to the agent's private balance; the transfer's hash. */
+export async function fundFromWallet(p: FundFromWallet): Promise<string> {
+  const rpc = httpRpc(RPC_URL)
+  const owner = getAddress(p.owner)
+  const vault = getAddress(p.vault)
+  const k = ownerVeilKeyOf(p.root)
+  const check = () => {
+    if (!p.stillSelected()) throw new BnbFundError("The agent or wallet changed. Nothing more was sent.")
+  }
+  p.onStep({ step: "preparing" })
+  const reader = await PoolReader.at(rpc, POOL)
+  const key = await reader.viewingPublicKey(BigInt(owner))
+  if (key !== 0n && key !== publicViewingKey(k))
+    throw new BnbFundError(
+      "This wallet already uses another private key on Veil, so Typhoon can’t use its private balance. Add funds from another wallet."
+    )
+  if (key === 0n) {
+    await settle(p, rpc, {
+      name: "register_viewing_key",
+      params: { user: BigInt(owner), pvk: k, auditR: randomFelt(), selfChannelR: randomFelt(), outgoingSalt: randomFelt() },
+    })
+    check()
+  }
+
+  // What is already private from an earlier attempt that stopped before the transfer isn't deposited again.
+  const held = await spendableBalance(await PoolReader.at(rpc, POOL), BigInt(owner), k, BigInt(WBNB))
+  const need = p.amount > held ? p.amount - held : 0n
+  if (need > 0n) {
+    const token = new Contract(WBNB, TOKEN_ABI, p.signer)
+    const wrapped = BigInt(await token.balanceOf(owner))
+    if (wrapped < need) {
+      const native = await provider.getBalance(owner)
+      if (native < need - wrapped + GAS_RESERVE) throw new BnbFundError("Your wallet doesn’t have enough BNB for this amount and the network fee.")
+      p.onStep({ step: "wallet-send" })
+      await mined(await token.deposit({ value: need - wrapped }))
+      check()
+    }
+    if (BigInt(await token.allowance(owner, POOL)) < need) {
+      p.onStep({ step: "wallet-send" })
+      await mined(await token.approve(POOL, need))
+      check()
+    }
+    await settle(p, rpc, {
+      name: "deposit",
+      params: { owner: BigInt(owner), pvk: k, token: BigInt(WBNB), amount: need, noteSalt: randomNoteSalt(), subchannelSalt: randomFelt() },
+    })
+    check()
+  }
+
+  const transfer: OwnerDerive = {
+    name: "private_transfer",
+    params: {
+      sender: BigInt(owner),
+      recipient: BigInt(vault),
+      pvk: k,
+      token: BigInt(WBNB),
+      amount: p.amount,
+      r: randomFelt(),
+      outgoingSalt: randomFelt(),
+      subchannelSalt: randomFelt(),
+      recipientNoteSalt: randomNoteSalt(),
+      changeNoteSalt: randomNoteSalt(),
+    },
+  }
+  let hash: string
+  try {
+    hash = await settle(p, rpc, transfer)
+  } catch (e) {
+    // The WBNB is in the owner's own private balance: adding funds again sends it, without a new deposit.
+    if (e instanceof BnbFundError && /changed|Stopped/.test(e.message)) throw e
+    const code = (e as { code?: unknown; info?: { error?: { code?: unknown } } })?.code
+    const cancelled = code === 4001 || code === "ACTION_REJECTED" || (e as { info?: { error?: { code?: unknown } } })?.info?.error?.code === 4001
+    const reason = cancelled
+      ? "You cancelled the private transfer in your wallet."
+      : e instanceof BnbFundError
+        ? e.message
+        : "The private transfer didn’t go through."
+    throw new BnbFundError(`${reason} Your WBNB is safe in your own private balance: add funds again to send it to the agent.`)
+  }
+  p.onStep({ step: "done", hash })
+  return hash
+}
+
+async function mined(tx: { hash: string }): Promise<void> {
+  const receipt = await provider.waitForTransaction(tx.hash, 1, 180_000)
+  if (!receipt || receipt.status !== 1) throw new BnbFundError("Your wallet’s transaction didn’t go through. Nothing was made private.")
+  await caughtUp(receipt.blockNumber)
+}
+
+/** Waits until both nodes are past `block`, so the next derive reads and proves the state after it. */
+async function caughtUp(block: number): Promise<void> {
+  for (const rpc of [httpRpc(RPC_URL), httpRpc(PROOF_RPC)])
+    for (let i = 0; i < 60; i++) {
+      if (Number(BigInt(String(await rpc.request("eth_blockNumber", [])))) > block) break
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+}
+
+const RELAY_ACTION = {
+  register_viewing_key: "owner_register_viewing_key",
+  deposit: "owner_deposit",
+  private_transfer: "owner_private_transfer",
+} as const
+
+/** Signs, proves and settles one of the owner's derives; the settlement's transaction hash. */
+async function settle(p: FundFromWallet, rpc: ReturnType<typeof httpRpc>, d: OwnerDerive): Promise<string> {
+  p.onStep({ step: "wallet-sign" })
+  const prepared = await prepareDerive({ ...d, rpc, pool: POOL, chainId: CHAIN_ID, signer: eip1193Signer(p.raw, p.owner) })
+  if (!p.stillSelected()) throw new BnbFundError("The agent or wallet changed. Nothing more was sent.")
+  p.onStep({ step: "proving" })
+  const { statement, envelope } = await p.prover.prove({
+    rpcUrl: PROOF_RPC,
+    chainId: CHAIN_ID.toString(),
+    // Typhoon's pool proves under its compute program: the Veil universe, then the registry and a
+    // vault (every vault runs the same code), as the BNB skill's prover manifest.
+    deployment: {
+      chain_id: Number(CHAIN_ID),
+      pool: POOL.toLowerCase(),
+      universe: deployment.universe,
+      extension: [deployment.registryTyphoon, p.vault.toLowerCase()],
+      layout: "compute",
+    },
+    calldata: prepared.calldata,
+    block: prepared.block.toString(),
+    programHash: TYPHOON_PROGRAM,
+  })
+  p.onStep({ step: "finishing" })
+  const hash = await relay({ chain_id: statement.chain_id, pool: statement.pool, facts: statement.facts, payload: statement.payload, envelope }, RELAY_ACTION[d.name])
+  const receipt = await provider.waitForTransaction(hash, 1, 180_000)
+  if (!receipt || receipt.status !== 1) throw new BnbFundError("The network didn’t accept the private transaction. Try again.")
+  await caughtUp(receipt.blockNumber)
+  return hash
+}
+
+async function relay(statement: Record<string, unknown>, action: string): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${BNB_PAYMASTER}/bnb/settle`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ statement, action }),
+    })
+    const out = (await res.json().catch(() => ({}))) as { transactionHash?: string; error?: string }
+    if (res.ok && out.transactionHash) return out.transactionHash
+    if (out.error === "RELAY_BUSY" && attempt < 40) {
+      await new Promise((r) => setTimeout(r, 3000))
+      continue
+    }
+    if (res.status === 429) throw new BnbFundError("Typhoon is busy right now. Try again in a few minutes.")
+    if (out.error === "PROOF_AGE") throw new BnbFundError("The proof took too long and expired. Try again; nothing was lost.")
+    throw new BnbFundError("Typhoon couldn’t settle the private transaction. Nothing was lost; try again.")
+  }
+}

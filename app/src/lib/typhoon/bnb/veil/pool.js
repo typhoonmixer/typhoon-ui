@@ -126,4 +126,3 @@ export class PoolReader {
         return out;
     }
 }
-//# sourceMappingURL=pool.js.map

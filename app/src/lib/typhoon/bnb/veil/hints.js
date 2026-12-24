@@ -251,4 +251,3 @@ export async function cancelOrderHints(r, maker, k, orderId) {
     const o = await r.getOrder(orderId);
     return words([o.escrowRemaining > 0n ? await nextNoteSlot(r, await selfKey(r, maker, k), o.offerToken) : 0]);
 }
-//# sourceMappingURL=hints.js.map

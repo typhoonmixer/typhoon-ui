@@ -107,4 +107,3 @@ export function readNoteAmount(ck, token, index, enc) {
 export const decryptSubchannelToken = (ck, index, salt, encryptedToken) => feltSub(encryptedToken, poseidon([DOMAIN.SUBCHANNEL_ENCRYPTION, ck, BigInt(index), salt]));
 /** The recipient of an outgoing-channel record (decrypt_outgoing_recipient). */
 export const decryptOutgoingRecipient = (sender, k, index, salt, enc) => feltSub(enc, poseidon([DOMAIN.OUTGOING_RECIPIENT_ENCRYPTION, sender, viewingKeyScalar(k), BigInt(index), salt]));
-//# sourceMappingURL=crypto.js.map

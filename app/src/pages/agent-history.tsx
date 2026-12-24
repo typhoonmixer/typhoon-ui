@@ -162,6 +162,7 @@ function Body({ kind }: { kind: "transfers" | "apps" }) {
   const s = t.session
   const name = t.vaultLabel
   const [query, setQuery] = React.useState("")
+  if (s.viewingKeyError) return <p className="px-5 py-6 text-sm text-muted-foreground">{s.viewingKeyError}</p>
   if (s.viewingKey === undefined)
     return (
       <p className="flex items-start gap-2.5 px-5 py-6 text-sm leading-relaxed text-muted-foreground">

@@ -144,6 +144,7 @@ function inTime(blocks: bigint): string {
 function GuardrailsUsage() {
   const t = useTyphoon()
   const s = t.session
+  if (s.viewingKeyError) return null
   const name = t.vaultLabel
   const l = s.limits
   const unit = l ? windowUnit(l.windowBlocks.toString()) : "day"

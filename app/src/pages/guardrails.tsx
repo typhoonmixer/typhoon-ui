@@ -1619,7 +1619,7 @@ export function GuardrailsPage() {
         }
       />
       <RequireVault>
-        <Editor />
+        {t.session.viewingKeyError ? <p role="status">{t.session.viewingKeyError}</p> : <Editor />}
       </RequireVault>
     </div>
   )

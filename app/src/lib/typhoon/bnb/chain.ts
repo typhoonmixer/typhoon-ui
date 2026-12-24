@@ -64,6 +64,9 @@ export const POOL_ABI = [
 ]
 export const TOKEN_ABI = [
   "function balanceOf(address) view returns(uint256)",
+  "function allowance(address,address) view returns(uint256)",
+  "function approve(address,uint256) returns(bool)",
+  "function deposit() payable",
   "function decimals() view returns(uint8)",
   "function symbol() view returns(string)",
 ]
@@ -179,6 +182,15 @@ const derive = (seed: string, tag: string, n: bigint = 0n) =>
 /** The agent's viewing key: 248 bits, below half the Stark curve order as Veil requires. */
 export function viewingKeyOf(seed: string): bigint {
   const k = BigInt(derive(seed, "VIEWING_KEY")) & MASK_248
+  return k === 0n ? 1n : k
+}
+
+/**
+ * The owner's own viewing key on Veil, from the same connect signature: its private balance, which
+ * the owner deposits into and pays its agents from (as a STRK20 wallet's own privacy keys).
+ */
+export function ownerVeilKeyOf(root: string): bigint {
+  const k = BigInt(derive(root, "OWNER_VIEWING_KEY")) & MASK_248
   return k === 0n ? 1n : k
 }
 

@@ -66,4 +66,3 @@ export function httpRpc(url, opts = {}) {
 export function blockTag(b) {
     return typeof b === "string" ? b : "0x" + BigInt(b).toString(16);
 }
-//# sourceMappingURL=rpc.js.map

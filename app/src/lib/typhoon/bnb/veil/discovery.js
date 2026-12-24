@@ -46,4 +46,3 @@ export async function unspentBalance(r, owner, k, token) {
     }
     return total;
 }
-//# sourceMappingURL=discovery.js.map

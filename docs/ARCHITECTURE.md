@@ -795,6 +795,46 @@ blocks at most).
 * The settle writes slot `n` once: a compare-and-swap. Slots and contents are pseudorandom, so
   records do not link a vault's transactions to each other or to the vault.
 
+## Funding an agent from the owner's wallet
+
+The agent's vault never receives a public transfer and never deposits for itself. The owner's
+wallet deposits into its **own** private balance, then sends the amount privately to the vault.
+A deposit always creates a note owned by the depositor (STRK20 and Veil alike), so this is the only
+way a wallet's public tokens reach a vault without linking the two on-chain.
+
+**Starknet (STRK20).** One wallet transaction, `wallet_strk20InvokeTransaction` with the actions
+`deposit` then `transfer` (`app/src/lib/typhoon/fund.ts` `depositToAgent`): the wallet's STRK20
+keys prove both, and they settle atomically.
+
+**BNB Chain testnet (Veil).** No EVM wallet proves Veil derives, so the browser does
+(`app/src/lib/typhoon/bnb/fund.ts`). The owner's Veil viewing key comes from the connect signature,
+like every other key: `k_o = keccak256(seed ‖ 'OWNER_VIEWING_KEY' ‖ 0) mod 2^248`. Three derives,
+each authorized by the owner's wallet (Veil's SNIP-12 authorization hash, `personal_sign`), proven
+in the browser and settled by Typhoon's paymaster (`POST /bnb/settle`, actions `owner_*`):
+
+```
+register  register_viewing_key_derive(user = wallet, k_o, ...)   once per wallet
+          settle: pool.registerViewingKeySettle   publishes k_o·G for the wallet
+deposit   deposit_derive(owner = wallet, k_o, WBNB, amount, ...)
+          settle: pool.depositSettle              pulls WBNB from the wallet (approved to the pool)
+                                                  into a note in the wallet's own self-channel
+transfer  private_transfer_derive(sender = wallet, recipient = vault, k_o, WBNB, amount, ...)
+          settle: pool.privateTransferSettle      spends the wallet's note into a note for the vault
+```
+
+The prover is Typhoon's EVM prover (`EVM-next/prover`, the compute program the pool pins) compiled
+to threaded wasm (`EVM-next/prover/wasm`, served at `/app/prover/`). It runs in `prove.html`, the
+only cross-origin isolated page (SharedArrayBuffer), opened as a small window and driven over a
+same-origin BroadcastChannel, so the app stays unisolated for wallet pop-ups. The private inputs
+(`k_o`, the hints) stay in the browser: the prover reads only public state (`eth_getProof`), and the
+derive is never sent to a node as an `eth_call`. A transfer that fails after the deposit leaves the
+WBNB in the owner's private balance; the next attempt sends it without depositing again. The
+owner's wallet pays gas only to wrap BNB and approve WBNB.
+
+Public: the wallet's deposit (its address and the amount). Hidden: that the transfer went to the
+vault, and its amount. The vault's `shieldSettle` (an agent depositing public funds the vault
+holds) is the old path; the app no longer sends funds to the vault publicly.
+
 ## What is public
 
 | Public | Hidden |

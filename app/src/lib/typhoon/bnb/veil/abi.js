@@ -122,4 +122,3 @@ export function decodeWords(hexData) {
         throw new Error(`return data of ${b.length} bytes is not words`);
     return Array.from({ length: b.length / 32 }, (_, i) => readWord(b, 32 * i));
 }
-//# sourceMappingURL=abi.js.map

@@ -137,8 +137,9 @@ function CreateVault() {
       note={
         bnb
           ? mode === "private"
-            ? "Confirm your identity in your wallet for free. Typhoon pays the network fee, so your wallet never appears on-chain. Smart contract wallets aren’t supported yet."
-            : "Your wallet asks you to sign twice (free) and approve one transaction, paid in test BNB. Smart contract wallets aren’t supported yet."
+            ? (another ? "Typhoon uses your saved signature. " : "Confirm your identity in your wallet for free. ") +
+              "Typhoon pays the network fee, so your wallet never appears on-chain. Smart contract wallets aren’t supported yet."
+            : `Your wallet asks you to sign ${another ? "once" : "twice"} (free) and approve one transaction, paid in test BNB. Smart contract wallets aren’t supported yet.`
           : walletNote(Boolean(t.session.seed), count === 0, agentName) + " Multisig and passkey wallets aren’t supported yet."
       }
       onCreate={() => void t.createVault(name, mode, avatar)}

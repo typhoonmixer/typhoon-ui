@@ -22,7 +22,6 @@ import { PageHeader, Section, Steps } from "@/components/typhoon/layout"
 import { RefreshButton } from "@/components/typhoon/refresh-button"
 import { type FundingMethod, fundingHash, parseFundingMethod } from "@/lib/router"
 import { type FundStep } from "@/lib/typhoon/fund"
-import { VaultBalances } from "@/components/typhoon/vault-balances"
 import { parseUnits } from "@/lib/units"
 import { formatAmount, hex } from "@/lib/typhoon/format"
 import { knownTokens } from "@/lib/typhoon/networks"
@@ -33,8 +32,9 @@ import { AgentSetupNotice } from "@/components/typhoon/agent-setup"
 import { type Phases, ProgressSteps } from "@/components/typhoon/progress-steps"
 
 /*
- * Only registered agents receive funds. Starknet wallets can combine a pool deposit
- * and a private transfer. Veil uses an existing private balance.
+ * Only registered agents receive funds. On both networks the owner's wallet deposits into its own
+ * private balance, then sends the amount privately to the agent: in one STRK20 transaction on
+ * Starknet, and on BNB as a Veil deposit and private transfer the browser proves (bnb/fund.ts).
  */
 
 const DEPOSIT_PHASES: Phases = [
@@ -43,8 +43,26 @@ const DEPOSIT_PHASES: Phases = [
   ["Confirm settlement", ["finishing", "done"]],
 ]
 
+const BNB_DEPOSIT_PHASES: Phases = [
+  ["Get ready", ["preparing"]],
+  ["Approve in wallet", ["wallet-send", "wallet-sign"]],
+  ["Make it private", ["proving"]],
+  ["Confirm", ["finishing", "done"]],
+]
+
 /** What each deposit step looks like to the owner. */
-function depositText(s: FundStep, agent: string): string {
+function depositText(s: FundStep, agent: string, bnb = false): string {
+  if (bnb)
+    switch (s.step) {
+      case "wallet-send":
+        return "Approve the WBNB in your wallet…"
+      case "wallet-sign":
+        return "Sign in your wallet to keep it private…"
+      case "proving":
+        return `Making it private for ${agent}. Keep the small Typhoon window open (about a minute)…`
+      case "finishing":
+        return "Confirming on BNB Chain…"
+    }
   switch (s.step) {
     case "preparing":
       return "Getting ready…"
@@ -246,6 +264,7 @@ function DepositPanel({ busy }: { busy: boolean }) {
     }
   }
   const running = funding?.state === "running"
+  const bnb = isBnb(t.settings.chainId)
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
       <div className="flex flex-col">
@@ -333,13 +352,15 @@ function DepositPanel({ busy }: { busy: boolean }) {
         </Button>
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-          Your wallet deposits into STRK20 and sends the same amount privately to the agent in one transaction. The deposit amount and your wallet are public. Review any wallet fees before approving.
+          {bnb
+            ? "Your wallet deposits into its own private balance on Veil, then the same amount goes privately to the agent. Your wallet and the deposit amount are public; where it goes isn’t. Typhoon pays the network fee for the private steps."
+            : "Your wallet deposits into STRK20 and sends the same amount privately to the agent in one transaction. The deposit amount and your wallet are public. Review any wallet fees before approving."}
         </p>
       </div>
       {funding && (
         <div role="status" aria-live="polite" data-testid="fund-progress">
           {funding.state === "running" ? (
-            <ProgressSteps step={funding.step} phases={DEPOSIT_PHASES} text={depositText(funding.step, funding.agent)} />
+            <ProgressSteps step={funding.step} phases={bnb ? BNB_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent, bnb)} />
           ) : funding.state === "done" ? (
             <Alert variant="success">
               <CircleCheckIcon />
@@ -447,13 +468,20 @@ const DEPOSIT_NEXT: [string, string][] = [
   ["Ready to spend", "Only within the guardrails you set."],
 ]
 
+const BNB_DEPOSIT_NEXT: [string, string][] = [
+  ["You approve in your wallet", "The WBNB, then a signature for each private step."],
+  ["Your funds are made private", "Your browser makes the proof in a small window; Typhoon settles it."],
+  ["Ready to spend", "Only within the guardrails you set."],
+]
+
 function WhatHappens({ method }: { method: FundingMethod }) {
   const t = useTyphoon()
   const name = t.vaultLabel
   const on = useRegistration() === "on"
+  const bnb = isBnb(t.settings.chainId)
   const items: [string, string][] =
     method === "deposit"
-      ? DEPOSIT_NEXT
+      ? bnb ? BNB_DEPOSIT_NEXT : DEPOSIT_NEXT
       : [
           ["Copy the address", on ? `${name}’s address is ready to copy.` : `Shown once ${name}’s setup is finished.`],
           ["Send a private transfer", `From the wallet that holds your private funds, to ${name}’s address.`],
@@ -463,7 +491,9 @@ function WhatHappens({ method }: { method: FundingMethod }) {
     <Section
       title="What happens next"
       description={
-        method === "deposit" ? "Requires a wallet with STRK20 support." : "No deposit needed: your funds stay private the whole way."
+        method === "deposit"
+          ? bnb ? "Works with any BNB Chain wallet, like MetaMask." : "Requires a wallet with STRK20 support."
+          : "No deposit needed: your funds stay private the whole way."
       }
     >
       <Steps items={items.map(([title, body]) => ({ title, body }))} />
@@ -479,24 +509,12 @@ function Funding() {
   const busy = t.funding?.state === "running"
   const elsewhere = t.funding?.state === "running" && t.funding.vault !== t.session.vault ? t.funding : undefined
   // Legacy deposit links must pass the same registration and network checks.
-  if (isBnb(t.settings.chainId) || registration !== "on")
+  if (registration !== "on")
     return (
       <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-4">
           <PrivatePanel />
-          {(t.session.waitingPublic ?? 0n) > 0n && (
-            <div className="surface p-5"><VaultBalances publicOnly /></div>
-          )}
         </div>
-        {registration === "on" && (
-          <Section title="Fund through Veil">
-            <Steps items={[
-              { title: "Use a Veil wallet", body: "If your WBNB is public, deposit it into your own Veil balance on BNB Chain testnet first." },
-              { title: "Send a private transfer", body: "Choose the agent as the recipient inside Veil. Never send WBNB directly to its address." },
-              { title: "Check the private balance", body: "Refresh the agent’s balance after settlement." },
-            ]} />
-          </Section>
-        )}
       </div>
     )
   return (
