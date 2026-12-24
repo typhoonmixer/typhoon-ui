@@ -373,9 +373,11 @@ export interface TyphoonState {
   /** Where the current funding stands (undefined when none is running or shown). */
   funding?: FundProgress
   /** Moves `amount` (typed, in tokens) of `token` from the owner's wallet into the agent's private balance. */
-  fundAgent: (token: bigint, amount: string) => Promise<void>
+  fundAgent: (token: bigint, amount: string, wrapBnb?: bigint) => Promise<void>
   /** How much of `token` the connected wallet holds, in tokens ("12.5"); undefined if unreadable. */
   walletBalance: (token: bigint) => Promise<string | undefined>
+  /** Native test BNB available for optional wrapping, in wei after the gas reserve. */
+  wrappableBnb?: () => Promise<bigint>
   /** True when this deployment has a service to prepare deposits (VITE_PROVER_URL). */
   canFund: boolean
   /** Clears a finished or failed funding from the page. */

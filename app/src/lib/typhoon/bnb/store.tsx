@@ -11,7 +11,6 @@ import {
   JsonRpcProvider,
   ZeroAddress,
   type Wallet,
-  formatUnits as formatEth,
   getAddress,
   parseUnits as parseEth,
   type Eip1193Provider,
@@ -20,6 +19,7 @@ import {
 
 import { type AvatarCode, decodeProfile, defaultAvatar, encodeProfile } from "@/lib/agent-profile"
 import { BNB_TESTNET } from "@/lib/network-choice"
+import { formatUnits } from "@/lib/units"
 import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails } from "../core/guardrails.ts"
 import { computeLimits } from "../core/limits.ts"
 import type { Contact } from "../core/contacts.ts"
@@ -902,18 +902,21 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     try {
       const address = getAddress(`0x${token.toString(16).padStart(40, "0")}`)
       const held = BigInt(await read(address, TOKEN_ABI).balanceOf(owner))
-      if (address !== WBNB) return formatEth(held, tokenDecimals(token))
-      // Test BNB is wrapped on the way, so it counts too (less a little for the network fee).
-      const native = BigInt(await readProvider.getBalance(owner))
-      const reserve = parseEth("0.002", 18)
-      return formatEth(held + (native > reserve ? native - reserve : 0n), 18)
+      return formatUnits(held, tokenDecimals(token))
     } catch {
       return undefined
     }
   }
 
-  /** Sends WBNB from the owner's wallet to the agent's vault, wrapping test BNB first if needed. */
-  async function fundAgent(token: bigint, amount: string): Promise<void> {
+  async function wrappableBnb(): Promise<bigint> {
+    if (!extra.wallet) return 0n
+    const native = await readProvider.getBalance(extra.wallet)
+    const reserve = parseEth("0.002", 18)
+    return native > reserve ? native - reserve : 0n
+  }
+
+  /** Only wrap the shortfall the owner saw before clicking the funding button. */
+  async function fundAgent(token: bigint, amount: string, wrapBnb = 0n): Promise<void> {
     const vault = extra.vaultAddress
     if (!vault || session.vault === undefined) return
     const name = selectedLabel() ?? defaultVaultLabel(0)
@@ -927,8 +930,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       const contract = new Contract(address, TOKEN_ABI, s)
       const held = BigInt(await contract.balanceOf(await s.getAddress()))
       if (address === WBNB && held < value) {
+        if (value - held !== wrapBnb || wrapBnb > await wrappableBnb()) {
+          throw new Error("Your wallet balance changed. Review the updated amount before trying again.")
+        }
         setFunding({ ...ref, state: "running", step: { step: "wallet-send" } })
-        const wrap = await contract.deposit({ value: value - held })
+        const wrap = await contract.deposit({ value: wrapBnb })
         setFunding({ ...ref, state: "running", step: { step: "sending" } })
         await wrap.wait()
       } else if (held < value) throw new Error("Your wallet doesn’t hold that much.")
@@ -1057,6 +1063,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     funding,
     fundAgent,
     walletBalance,
+    wrappableBnb,
     canFund: true,
     clearFunding: () => setFunding(undefined),
     agentControl,

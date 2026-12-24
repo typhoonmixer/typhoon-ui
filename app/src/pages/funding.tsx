@@ -218,22 +218,34 @@ function DepositPanel({ busy }: { busy: boolean }) {
   const token = tokens.find((k) => k.symbol === symbol)
   // Only this agent's funding shows here; one running for another agent still blocks a second one.
   const funding = t.funding?.vault === t.session.vault ? t.funding : undefined
-  const done = funding?.state === "done"
-  // The wallet's balance of the picked token, re-read after a funding finishes.
-  const balanceKey = `${symbol}:${done ? "after" : "before"}`
-  const [balance, setBalance] = React.useState<{ key: string; value?: string }>()
-  const have = balance?.key === balanceKey ? balance.value : undefined
-  const read = React.useRef(t.walletBalance)
+  const wbnb = isBnb(t.settings.chainId) && symbol === "WBNB"
+  // Re-read after a transfer or a cancelled second approval following a successful wrap.
+  const balanceKey = `${t.settings.chainId}:${t.session.owner}:${symbol}:${funding?.state ?? "idle"}`
+  const [balance, setBalance] = React.useState<{ key: string; value?: string; wrappable: bigint }>()
+  const current = balance?.key === balanceKey ? balance : undefined
+  const have = current?.value
+  const read = React.useRef(t)
   React.useEffect(() => {
-    read.current = t.walletBalance
+    read.current = t
   })
   React.useEffect(() => {
-    let live = true
-    if (token) void read.current(token.address).then((value) => live && setBalance({ key: balanceKey, value }))
-    return () => {
-      live = false
+    if (!token) return
+    let request = 0
+    const refresh = async () => {
+      const id = ++request
+      const [value, wrappable] = await Promise.all([
+        read.current.walletBalance(token.address),
+        wbnb ? read.current.wrappableBnb?.().catch(() => 0n) ?? 0n : 0n,
+      ])
+      if (id === request) setBalance({ key: balanceKey, value, wrappable })
     }
-  }, [token, balanceKey])
+    void refresh()
+    if (wbnb) window.addEventListener("focus", refresh)
+    return () => {
+      request++
+      window.removeEventListener("focus", refresh)
+    }
+  }, [token, balanceKey, wbnb])
   if (!t.canFund)
     return (
       <Alert variant="warning">
@@ -255,7 +267,8 @@ function DepositPanel({ busy }: { busy: boolean }) {
   const isStrk = token?.address === strk
   let added: bigint | undefined
   try {
-    added = token && !empty ? parseUnits(amount.trim(), isStrk ? 18 : (token.decimals ?? 18)) : undefined
+    const input = wbnb ? amount.trim().replace(/^\./, "0.") : amount.trim()
+    added = token && !empty ? parseUnits(input, isStrk ? 18 : (token.decimals ?? 18)) : undefined
   } catch {
     added = undefined
   }
@@ -271,10 +284,14 @@ function DepositPanel({ busy }: { busy: boolean }) {
       : undefined
   const strkText = (v: bigint) => formatAmount(formatUnits(v, 18))
   const totalStrk = isStrk && added !== undefined && extraStrk !== undefined ? added + extraStrk : undefined
-  const over =
-    have !== undefined &&
-    amount.trim() !== "" &&
-    Number(totalStrk !== undefined ? formatUnits(totalStrk, 18) : amount) > Number(have)
+  const held = wbnb && have !== undefined ? parseUnits(have, 18) : undefined
+  const shortfall = held !== undefined && added !== undefined && added > held ? added - held : 0n
+  const wrapBnb = shortfall <= (current?.wrappable ?? 0n) ? shortfall : 0n
+  const over = wbnb
+    ? shortfall > wrapBnb
+    : have !== undefined &&
+      amount.trim() !== "" &&
+      Number(totalStrk !== undefined ? formatUnits(totalStrk, 18) : amount) > Number(have)
   const running = funding?.state === "running"
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
@@ -285,14 +302,14 @@ function DepositPanel({ busy }: { busy: boolean }) {
             over && "border-destructive/60 focus-within:border-destructive focus-within:ring-destructive/20"
           )}
         >
-          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <label htmlFor="fund-amount" className="font-medium">
               You send
             </label>
             {have !== undefined && (
               <span className="flex items-center gap-1.5">
                 <span>
-                  In your wallet: <span className="font-medium text-foreground">{formatAmount(have)}</span>
+                  In your wallet: <span className="font-medium text-foreground">{wbnb ? `${have} WBNB` : formatAmount(have)}</span>
                 </span>
                 <Button
                   type="button"
@@ -345,8 +362,16 @@ function DepositPanel({ busy }: { busy: boolean }) {
         <ToAgent />
       </div>
       <p id="fund-amount-hint" className={cn("-mt-2 text-[0.8125rem] text-destructive", !over && "sr-only")}>
-        {over ? `You have only ${formatAmount(have)}\u00a0${symbol}.` : `Enter how much ${symbol} to send.`}
+        {over && have !== undefined ? `You have only ${wbnb ? have : formatAmount(have)}\u00a0${symbol}.` : `Enter how much ${symbol} to send.`}
       </p>
+      {wbnb && have === undefined && current && (
+        <p role="status" className="text-sm text-destructive">Couldn’t read your WBNB balance. Refresh the page to try again.</p>
+      )}
+      {wrapBnb > 0n && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Your wallet will ask you to wrap {formatUnits(wrapBnb, 18)} test BNB first, then send {amount.trim()} WBNB.
+        </p>
+      )}
       {extraStrk !== undefined && extraStrk > 0n && (
         <Alert data-testid="fee-top-up">
           <WalletIcon />
@@ -363,17 +388,19 @@ function DepositPanel({ busy }: { busy: boolean }) {
         <Button
           size="lg"
           className="h-11 w-full text-[0.9375rem]"
-          disabled={busy || !token || empty || over}
-          onClick={() => token && void t.fundAgent(token.address, amount)}
+          disabled={busy || !token || empty || over || (wbnb && (have === undefined || added === undefined))}
+          onClick={() => token && void t.fundAgent(token.address, amount, wrapBnb)}
         >
           {running && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" data-icon="inline-start" />}
           {running
             ? "Adding funds…"
             : empty
               ? "Enter an amount"
-              : totalStrk !== undefined && extraStrk
-                ? `Add ${amount.trim()} ${symbol} (+${strkText(extraStrk)} for fees)`
-                : `Add ${amount.trim()} ${symbol}`}
+              : wrapBnb > 0n
+                ? `Wrap BNB and add ${amount.trim()} WBNB`
+                : totalStrk !== undefined && extraStrk
+                  ? `Add ${amount.trim()} ${symbol} (+${strkText(extraStrk)} for fees)`
+                  : `Add ${amount.trim()} ${symbol}`}
         </Button>
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
