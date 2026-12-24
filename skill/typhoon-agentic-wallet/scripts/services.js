@@ -60,9 +60,11 @@ export const SERVICES = [
             "/verify-card-issuer-link",
             "/get-card-issuer-identity",
             "/share-card-issuer-identity",
+            "/submit-card-issuer-identity",
+            "/get-card-deposit-address",
             "/get-kyc-link",
             "/get-kyc-status",
-            // Only to its own Laso balance: `checkRoute` refuses a destination_address.
+            // Only to its own Laso balance or its own derived Base wallet w_k: `checkRoute` enforces destination, chain, and token.
             "/withdraw-card-balance",
         ],
         minUsd: 5,
@@ -134,13 +136,55 @@ export class ServiceRouteError extends Error {
         this.charged = false;
     }
 }
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const WITHDRAW_CHAIN_KEY_RE = /^(chain|network|chain_?id|destination_?network|destination_?chain)$/i;
+const WITHDRAW_TOKEN_KEY_RE = /^(token|currency|asset|coin|symbol)$/i;
+const WITHDRAW_DEST_KEY_RE = /^(?:destination|address|recipient|wallet|target|payout|solana)(?:$|[_A-Z]|.*)|^to(?:$|[_]|Address$|Wallet$)|.*(?:destination|address|recipient|wallet|target)$/i;
+const BASE_USDC_LOWER = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+
+function collectEntries(part, out = []) {
+    if (!part || typeof part !== "object")
+        return out;
+    if (Array.isArray(part)) {
+        for (const item of part)
+            collectEntries(item, out);
+        return out;
+    }
+    for (const [k, v] of Object.entries(part)) {
+        out.push([k, v]);
+        if (v && typeof v === "object")
+            collectEntries(v, out);
+    }
+    return out;
+}
+
 /** Refuses a Laso request a service's wallet may not make (before anything is sent). */
-export function checkRoute(service, path, { paid = false, body, query } = {}) {
+export function checkRoute(service, path, { paid = false, body, query, wallet, derivedWallet } = {}) {
     const allowed = paid ? service.paid : [...COMMON_ROUTES, ...service.free, ...service.paid];
     if (!allowed.includes(path))
         throw new ServiceRouteError(service, path, paid ? "not a purchase of this service" : undefined);
-    // A destination, in the body or the query, would send the card's balance out of Laso.
-    const names = (part) => (part && typeof part === "object" ? Object.keys(part) : []);
-    if (path === "/withdraw-card-balance" && [...names(body), ...names(query)].some((k) => /destination|address|recipient/i.test(k)))
-        throw new ServiceRouteError(service, path, "only back to its own Laso balance");
+    // Withdrawal routes may only return funds to the service's own Laso balance (destination omitted)
+    // or to the service's own derived Base wallet w_k, strictly on Base in USDC.
+    if (path === "/withdraw-card-balance" || path === "/withdraw") {
+        const ownWallet = wallet ?? derivedWallet;
+        const entries = [...collectEntries(body), ...collectEntries(query)];
+        for (const [key, value] of entries) {
+            if (WITHDRAW_CHAIN_KEY_RE.test(key)) {
+                const norm = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim().toLowerCase() : "";
+                if (norm !== "base" && norm !== "8453" && norm !== "eip155:8453")
+                    throw new ServiceRouteError(service, path, "only Base network is allowed");
+            }
+            else if (WITHDRAW_TOKEN_KEY_RE.test(key)) {
+                const norm = typeof value === "string" ? value.trim().toLowerCase() : "";
+                if (norm !== "usdc" && norm !== BASE_USDC_LOWER)
+                    throw new ServiceRouteError(service, path, "only USDC is allowed");
+            }
+            else if (WITHDRAW_DEST_KEY_RE.test(key)) {
+                if (typeof ownWallet !== "string" || !EVM_ADDRESS_RE.test(ownWallet))
+                    throw new ServiceRouteError(service, path, "only back to its own Laso balance or own Base wallet");
+                if (typeof value !== "string" || !EVM_ADDRESS_RE.test(value) || value.toLowerCase() !== ownWallet.toLowerCase())
+                    throw new ServiceRouteError(service, path, "only back to its own Laso balance or own Base wallet");
+            }
+        }
+    }
 }

@@ -45,6 +45,7 @@ import { useSwitchAgent } from "@/components/typhoon/agent-switch"
 import { agentStatus, fleetLine } from "@/lib/agents"
 import { hrefOf } from "@/lib/router"
 import { hex, short } from "@/lib/typhoon/format"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon, type ActivityEntry } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
@@ -232,17 +233,16 @@ function Intro() {
     status={t.status.connect && <StatusAlert status={t.status.connect} />} />
 }
 
-export function WalletIntro({connect,busy,status,bnb = false}: {
+export function WalletIntro({connect,busy,status}: {
   connect: () => void
   busy?: boolean
   status?: React.ReactNode
-  bnb?: boolean
 }) {
-  const access: typeof WHO_SEES = bnb ? [
-    {who:"You", rules:[true,"Manage with your setup file"],money:[true,"See public funds in Typhoon"]},
-    {who:"Your agent",rules:[true,"Read its limits"],money:[true,"See and spend shielded funds"]},
-    {who:"Everyone else",rules:[false,"Encrypted"],money:[true,"See public funds and withdrawals"]},
-  ] : WHO_SEES
+  const bnb = isBnb(useTyphoon().settings.chainId)
+  // On BNB Chain the owner's deposit is a public transfer; the agent then makes it private.
+  const access: typeof WHO_SEES = bnb
+    ? [...WHO_SEES.slice(0, 2), { who: "Everyone else", rules: [false, "Scrambled"], money: [false, "Scrambled once your agent makes a deposit private"] }]
+    : WHO_SEES
   return (
     <div className="flex flex-col gap-6">
       <WalletBanner>
@@ -287,7 +287,7 @@ export function WalletIntro({connect,busy,status,bnb = false}: {
             Who can see what
           </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            {bnb ? "Vault addresses and funding are public. Your agent shields WBNB in Veil for private payments." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
+            {bnb ? "Your agent’s balance and rules stay private. The deposits you send it are public until it makes them private." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
           </p>
         </div>
         <ul className="surface flex flex-col sm:hidden">
@@ -354,8 +354,9 @@ function ago(d: Date): string {
   return d.toLocaleDateString()
 }
 
-/** A link to the transaction on a public block explorer (Voyager). */
+/** A link to the transaction on a public block explorer (Voyager, or BscScan on BNB Chain). */
 function txUrl(chainId: string, hash: string): string {
+  if (isBnb(chainId)) return `https://testnet.bscscan.com/tx/${hash}`
   const base = chainId === "SN_MAIN" ? "https://voyager.online" : "https://sepolia.voyager.online"
   return `${base}/tx/${hash}`
 }
@@ -773,7 +774,8 @@ export function OverviewPage() {
   return <Home />
 }
 
-export function FirstAgent({bnb = false}: {bnb?: boolean}) {
+export function FirstAgent() {
+  const bnb = isBnb(useTyphoon().settings.chainId)
   return (
         <section
           className="surface @container flex flex-col gap-5 p-6 sm:p-7"
@@ -788,7 +790,7 @@ export function FirstAgent({bnb = false}: {bnb?: boolean}) {
                 Add your first agent
               </h2>
               <p className="max-w-[54ch] text-[0.9375rem] leading-relaxed text-muted-foreground">
-                {bnb ? "Create one private transfer vault per wallet on BNB testnet. Use a different wallet for a second agent." : "Each agent gets its own account that only your wallet controls. Add as many as you like."}
+                {bnb ? "Each agent gets its own account that only your wallet controls. On BNB Chain testnet, each wallet has one agent: use another wallet for a second one." : "Each agent gets its own account that only your wallet controls. Add as many as you like."}
               </p>
             </div>
             <Button asChild>

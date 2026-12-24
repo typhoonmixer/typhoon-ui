@@ -184,7 +184,7 @@ export interface TradingSnapshot {
   markedAt: Record<string, bigint>
 }
 
-interface Session {
+export interface Session {
   account?: WalletAccount
   wallet?: WalletLike
   readProvider?: RpcProvider
@@ -222,6 +222,8 @@ interface Session {
   balances?: AgentBalance[]
   /** True when the private balance couldn't be read. */
   balancesFailed?: boolean
+  /** BNB Chain: test WBNB sent to the agent's account that it hasn't made private yet (public until then). */
+  waitingPublic?: bigint
   /** Typhoon's fee per agent transaction, in STRK base units (the registry's `get_agent_fee`). */
   agentFee?: bigint
   /**
@@ -404,6 +406,8 @@ export type CreateProgress = { index: number; agent: string; avatar: AvatarCode;
 
 
 const Ctx = React.createContext<TyphoonState | undefined>(undefined)
+/** The same pages on another chain: BNB Chain testnet's store (bnb/store.tsx) provides this too. */
+export const TyphoonContext = Ctx
 
 const emptyConfig = (chainId = ""): NetworkConfig => ({
   chainId,

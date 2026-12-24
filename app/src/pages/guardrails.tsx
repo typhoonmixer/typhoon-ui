@@ -102,6 +102,7 @@ import {
   networkProtocols,
   protocolName,
 } from "@/lib/typhoon/networks"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import {
   type GuardrailsTab,
@@ -110,11 +111,28 @@ import {
 } from "@/lib/router"
 import { cn } from "@/lib/utils"
 
+/** True on BNB Chain testnet, where dollar limits, withdrawals, apps, purchases and trading are coming soon. */
+function useBnb(): boolean {
+  return isBnb(useTyphoon().settings.chainId)
+}
+/** The BNB derive's calldata must stay under 8 KB: about 80 listed wallets (EVM-next/README.md). */
+const BNB_MAX_RECIPIENTS = 80
+
+/** A section BNB Chain testnet doesn't have yet. */
+function SoonOnBnb({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
+  return (
+    <Section id={id} title={title} actions={<Badge variant="secondary">Coming soon</Badge>}>
+      <p className="text-sm leading-relaxed text-muted-foreground">{children}</p>
+    </Section>
+  )
+}
+
 /** Limits for every token at once, in dollars: the default way to cap an agent. */
 function AllTokenLimits() {
   const t = useTyphoon()
   const d = t.session.draft
   const who = t.vaultLabel
+  const bnb = useBnb()
   const field = (
     id: string,
     label: string,
@@ -142,6 +160,13 @@ function AllTokenLimits() {
       </InputGroup>
     </Field>
   )
+  if (bnb)
+    return (
+      <SoonOnBnb id="limits" title="Spending limit in dollars">
+        Limits in dollars need Typhoon’s price feeds, which come to BNB Chain next. Until then, give {who} a limit
+        for WBNB below.
+      </SoonOnBnb>
+    )
   return (
     <Section
       id="limits"
@@ -407,7 +432,9 @@ function Recipients() {
   const listed = d.recipients.filter((r) => r.trim() !== "")
   const known = new Set(listed.flatMap((r) => (/^0x[0-9a-fA-F]{1,64}$/.test(r.trim()) ? [BigInt(r.trim())] : [])))
   const pasted = bulk === null ? [] : addressesIn(bulk).filter((a) => !known.has(BigInt(a.address)))
-  const room = MAX_RECIPIENTS - listed.length
+  const bnb = useBnb()
+  const most = bnb ? BNB_MAX_RECIPIENTS : MAX_RECIPIENTS
+  const room = most - listed.length
   const names = d.recipientNames ?? []
   const limits = d.recipientLimits ?? []
   const addPasted = () => {
@@ -541,7 +568,7 @@ function Recipients() {
                       </InputGroupButton>
                     </InputGroupAddon>
                   </InputGroup>
-                  <InputGroup className="sm:w-44">
+                  {!bnb && <InputGroup className="sm:w-44">
                     <InputGroupAddon>
                       <InputGroupText>$</InputGroupText>
                     </InputGroupAddon>
@@ -555,7 +582,7 @@ function Recipients() {
                       autoComplete="off"
                       onChange={(e) => setRow(i, "recipientLimits", e.target.value)}
                     />
-                  </InputGroup>
+                  </InputGroup>}
                   </div>
                   {invalid && (
                     <p id={`recipient-${i}-error`} className="text-[0.8125rem] text-destructive">
@@ -590,7 +617,7 @@ function Recipients() {
                   {pasted.length === 0
                     ? "One per line, with a name before it if you like (John 0x…)."
                     : pasted.length > room
-                      ? `${pasted.length} new addresses found. Only ${room} more fit (up to ${MAX_RECIPIENTS}).`
+                      ? `${pasted.length} new addresses found. Only ${room} more fit (up to ${most}).`
                       : `${pasted.length} new ${pasted.length === 1 ? "address" : "addresses"} found.`}
                 </FieldDescription>
                 <div className="flex gap-2">
@@ -607,7 +634,7 @@ function Recipients() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={d.recipients.length >= MAX_RECIPIENTS}
+                disabled={d.recipients.length >= most}
                 onClick={() =>
                   t.updateDraft((x) => {
                     x.recipientNames = [...x.recipients.map((_, j) => x.recipientNames?.[j] ?? ""), ""]
@@ -623,7 +650,7 @@ function Recipients() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={listed.length >= MAX_RECIPIENTS}
+                  disabled={listed.length >= most}
                   onClick={() => setBulk("")}
                 >
                   <ClipboardPasteIcon data-icon="inline-start" />
@@ -631,23 +658,26 @@ function Recipients() {
                 </Button>
               )}
               <span className="num text-xs text-muted-foreground">
-                {listed.length} of {MAX_RECIPIENTS}
+                {listed.length} of {most}
               </span>
             </div>
           </div>
         ) : null}
         <Field orientation="horizontal">
           <FieldContent>
-            <FieldLabel htmlFor="withdraw">Allow withdrawals</FieldLabel>
+            <FieldLabel htmlFor="withdraw">
+              Allow withdrawals{bnb && <Badge variant="secondary">Coming soon</Badge>}
+            </FieldLabel>
             <FieldDescription>
-              Lets it withdraw from STRK20 to public Starknet addresses. Withdrawals
-              leave the private pool, so the address and amount are public.
-              Still only addresses on your list if you keep one.
+              {bnb
+                ? "Withdrawals to public BNB Chain addresses come next. Until then, your agent pays only privately."
+                : "Lets it withdraw from STRK20 to public Starknet addresses. Withdrawals leave the private pool, so the address and amount are public. Still only addresses on your list if you keep one."}
             </FieldDescription>
           </FieldContent>
           <Switch
             id="withdraw"
-            checked={d.allowWithdraw}
+            disabled={bnb}
+            checked={!bnb && d.allowWithdraw}
             onCheckedChange={(v) =>
               t.updateDraft((x) => void (x.allowWithdraw = v))
             }
@@ -1199,8 +1229,9 @@ function Ciphertext() {
   const e = t.session.encrypted
   if (!e || !e.ciphertext.length) return null
   const rows: [string, string][] = [
-    ["R.x", hex(e.ephemeralPubkey)],
-    ["salt", hex(e.salt)],
+    ...(isBnb(t.settings.chainId)
+      ? ([["iv", hex(e.ephemeralPubkey)]] as [string, string][])
+      : ([["R.x", hex(e.ephemeralPubkey)], ["salt", hex(e.salt)]] as [string, string][])),
     ["commitment", hex(e.commitment)],
     ...e.ciphertext
       .slice(0, 6)
@@ -1479,7 +1510,9 @@ function useGuardrailsTab(): [GuardrailsTab, (tab: GuardrailsTab) => void] {
 }
 
 function Editor() {
-  const [tab, setTab] = useGuardrailsTab()
+  const [chosen, setTab] = useGuardrailsTab()
+  const bnb = useBnb()
+  const tab = bnb ? "general" : chosen
   const pendingScroll = useRef<string | null>(null)
   useEffect(() => {
     const id = pendingScroll.current
@@ -1510,15 +1543,15 @@ function Editor() {
           <CircleDollarSignIcon />
           Spending &amp; wallets
         </TabsTrigger>
-        <TabsTrigger value="defi">
+        <TabsTrigger value="defi" disabled={bnb} title={bnb ? "Coming soon on BNB Chain" : undefined}>
           <BlocksIcon />
           Apps
         </TabsTrigger>
-        <TabsTrigger value="real-world">
+        <TabsTrigger value="real-world" disabled={bnb} title={bnb ? "Coming soon on BNB Chain" : undefined}>
           <ShoppingBagIcon />
           Real-world
         </TabsTrigger>
-        <TabsTrigger value="trading">
+        <TabsTrigger value="trading" disabled={bnb} title={bnb ? "Coming soon on BNB Chain" : undefined}>
           <CandlestickChartIcon />
           Trading
         </TabsTrigger>
@@ -1571,7 +1604,11 @@ export function GuardrailsPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Guardrails"
-        description={`Set spending limits, trusted wallets, app permissions, purchase approvals and trading rules for ${ready ? t.vaultLabel : "your agent"}.`}
+        description={
+          isBnb(t.settings.chainId)
+            ? `Set spending limits and trusted wallets for ${ready ? t.vaultLabel : "your agent"}. Apps, purchases and trading are coming soon on BNB Chain.`
+            : `Set spending limits, trusted wallets, app permissions, purchase approvals and trading rules for ${ready ? t.vaultLabel : "your agent"}.`
+        }
         actions={
           ready &&
           (v ? (

@@ -1,100 +1,124 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { Wallet, getBytes, keccak256, toBeHex, AbiCoder, concat } from "ethers"
-import { prepareAgent, openPolicy, sealPolicy } from "../src/lib/bnb-policy.ts"
+import { AbiCoder, Wallet, keccak256, toBeHex } from "ethers"
 
-const token = "0xae13d989dac2f0debff460ac112a837c89baa7cd"
-test("BNB setup binds the viewing key, agent, payment limits and one allowed recipient", async () => {
-  const owner = "0x1111111111111111111111111111111111111111"
-  const setup = await prepareAgent(token, "0.001", "0.005", owner)
-  const [agent, view, commitment, cipher] = setup.args
-  const word = (x: string) => toBeHex(BigInt(x), 32)
-  assert.equal(agent, new Wallet(setup.agentKey).address)
-  assert.equal(view, keccak256(word(setup.viewingKey)))
-  const material = keccak256(
-    concat(
-      ["0x545950484f4f4e5f5632", "0x504f4c494359", setup.viewingKey].map(word)
-    )
-  )
-  const key = await crypto.subtle.importKey(
-    "raw",
-    getBytes(material),
-    "AES-GCM",
-    false,
-    ["decrypt"]
-  )
-  const bytes = getBytes(cipher)
-  const plain = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: bytes.slice(0, 12),
-      additionalData: getBytes(commitment),
-    },
-    key,
-    bytes.slice(12)
-  )
+import {
+  CHAIN_ID,
+  REGISTRY,
+  WBNB,
+  agentWalletOf,
+  keysTypedData,
+  openContacts,
+  openName,
+  openPolicy,
+  openSpendState,
+  sealContacts,
+  sealName,
+  sealPolicy,
+  seedOf,
+  setupFile,
+  viewingCommitment,
+  viewingKeyOf,
+} from "../src/lib/typhoon/bnb/chain.ts"
+import { decodeGuardrails, encodeGuardrails } from "../src/lib/typhoon/core/guardrails.ts"
+// The BNB skill's own decoding: what the agent reads must be what the app sealed.
+import { counters, decryptPolicy, limits } from "../../EVM-next/typhoon-agent-wallet-evm/scripts/wallet.mjs"
+
+const owner = new Wallet("0x" + "11".repeat(32))
+const recipient = 0x2222222222222222222222222222222222222222n
+const policy = {
+  expiryBlock: 0n,
+  windowBlocks: 192_000n,
+  maxTxsPerWindow: 5,
+  allowWithdraw: false,
+  enforceAllowlist: true,
+  tokenRules: [{ token: BigInt(WBNB), maxPerTx: 10n ** 15n, maxPerWindow: 5n * 10n ** 15n }],
+  recipients: [recipient],
+  protocols: [],
+}
+
+async function keys() {
+  const t = keysTypedData(owner.address)
+  const seed = seedOf(await owner.signTypedData(t.domain, t.types, t.message))
+  return { seed, k: viewingKeyOf(seed) }
+}
+
+test("keys come from one connect signature: same wallet, same keys; each agent generation is new", async () => {
+  const a = await keys()
+  const b = await keys()
+  assert.equal(a.seed, b.seed)
+  assert.equal(a.k, b.k)
+  assert.ok(a.k > 0n && a.k < 1n << 248n)
+  assert.equal(viewingCommitment(a.k), keccak256(toBeHex(a.k, 32)))
+  assert.notEqual(agentWalletOf(a.seed, 0n).address, agentWalletOf(a.seed, 1n).address)
+  // The typed message names the same purpose, registry and owner as Starknet's SNIP-12 one.
+  const t = keysTypedData(owner.address)
+  assert.deepEqual(Object.keys(t.message), ["purpose", "registry", "owner"])
+  assert.equal(t.message.registry, REGISTRY)
+  assert.equal(t.message.purpose, "Typhoon vault keys v1")
+})
+
+test("the sealed policy opens to the same guardrails in the app and in the BNB skill", async () => {
+  const { k } = await keys()
+  const words = encodeGuardrails(policy)
+  const sealed = await sealPolicy(k, words)
+  // App side.
+  assert.deepEqual(await openPolicy(k, sealed.commitment, sealed.encrypted), words)
+  assert.deepEqual(decodeGuardrails(await openPolicy(k, sealed.commitment, sealed.encrypted)).tokenRules, policy.tokenRules)
+  // Skill side: the envelope is [blinding word, ...the Cairo words].
+  const envelope = decryptPolicy(Buffer.from(sealed.encrypted.slice(2), "hex"), k, BigInt(sealed.commitment))
+  assert.deepEqual(envelope, sealed.envelope)
+  assert.deepEqual(envelope.slice(1), words)
+  const now = 1_000n
+  const left = limits(envelope, Array(11).fill(0n), now)
+  assert.deepEqual(left.recipients, ["0x" + recipient.toString(16)])
+  // A new seal of the same rules is a new commitment (the blinding word), and another key can't open it.
+  assert.notEqual((await sealPolicy(k, words)).commitment, sealed.commitment)
+  await assert.rejects(openPolicy(k + 1n, sealed.commitment, sealed.encrypted))
+})
+
+test("the spend record unmasks the same way in the app and in the BNB skill", async () => {
+  const { k } = await keys()
+  const vault = "0x3333333333333333333333333333333333333333"
+  const salt = 77n
+  const used = [960_000n, 2n, BigInt(WBNB), 3n * 10n ** 15n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]
   const abi = AbiCoder.defaultAbiCoder()
-  const policy = Array.from(
-    abi.decode(["uint256[38]"], new Uint8Array(plain))[0]
+  const masked = used.map(
+    (u, i) =>
+      u ^
+      (BigInt(keccak256(abi.encode(["uint256", "uint256", "address", "uint256", "uint256", "uint256"], [0x545950484f4f4en, CHAIN_ID, vault, k, salt, i]))) &
+        ((1n << 248n) - 1n))
   )
-  assert.equal(keccak256(abi.encode(["uint256[]"], [policy])), commitment)
-  assert.deepEqual(policy.slice(1, 10), [
-    6n,
-    0n,
-    86400n,
-    0n,
-    2n,
-    1n,
-    BigInt(token),
-    10n ** 15n,
-    5n * 10n ** 15n,
-  ])
-  assert.equal(policy[35], BigInt(owner))
-})
-test("BNB refuses accidental unlimited amounts", async () => {
-  for (const [single, total] of [
-    ["0", "1"],
-    ["1", "0.1"],
-    ["-1", "10"],
-  ]) {
-    await assert.rejects(prepareAgent(token, single, total, ""))
-  }
+  assert.deepEqual(openSpendState(k, vault, salt, masked), used)
+  const envelope = [1n, ...encodeGuardrails(policy)]
+  assert.deepEqual(counters([salt, ...masked], CHAIN_ID, BigInt(vault), k, envelope, 960_001n), used)
+  assert.deepEqual(openSpendState(k, vault, 0n, masked), Array(11).fill(0n))
 })
 
-test("guardrails reload from the selected vault and updates keep its viewing key", async () => {
-  const first = await prepareAgent(token, "0.002", "0.01", "")
-  const other = await prepareAgent(token, "0.002", "0.01", "")
-  const [, view, hash, data] = first.args
-  const read = (key: string) => openPolicy(key, view, hash, data, token)
-  assert.deepEqual(await read(first.viewingKey), {
-    perTx: "0.002",
-    perWindow: "0.01",
-    recipient: "",
-  })
-  await assert.rejects(read(other.viewingKey))
-  await assert.rejects(
-    openPolicy(first.viewingKey, view, other.args[2], data, token)
-  )
-  await assert.rejects(
-    openPolicy(first.viewingKey, view, hash, data, other.address)
-  )
-  const [next, encrypted] = await sealPolicy(
-    first.viewingKey,
-    token,
-    "0.003",
-    "0.02",
-    other.address
-  )
-  const updated = await openPolicy(
-    first.viewingKey,
-    view,
-    next,
-    encrypted,
-    token
-  )
-  assert.deepEqual(updated, {
-    perTx: "0.003",
-    perWindow: "0.02",
-    recipient: other.address,
-  })
+test("agent and recipient names round-trip and stay unreadable without the keys", async () => {
+  const { seed, k } = await keys()
+  const words = await sealName(seed, "Shopping agent\u241f03")
+  assert.equal(words.length, 8)
+  // Each is a full bytes32, as the vault's setName and its EIP-712 type take them.
+  for (const w of words) assert.match(w, /^0x[0-9a-f]{64}$/)
+  assert.equal(await openName(seed, words), "Shopping agent\u241f03")
+  assert.equal(await openName(keccak256(seed), words), undefined)
+  const contacts = sealContacts(k, ["john", "", "café"])
+  assert.equal(contacts.length, 4)
+  assert.deepEqual(openContacts(k, contacts), ["john", "", "café"])
+  assert.notDeepEqual(openContacts(k + 1n, contacts), ["john", "", "café"])
+  assert.deepEqual(sealContacts(k, ["", ""]), [])
+  assert.throws(() => sealContacts(k, ["x".repeat(32)]))
+})
+
+test("the setup file has what the BNB skill checks", async () => {
+  const { seed, k } = await keys()
+  const agent = agentWalletOf(seed, 0n)
+  const file = JSON.parse(setupFile({ agentKey: agent.privateKey, viewingKey: k, owner: owner.address, vault: REGISTRY }))
+  assert.match(file.agentKey, /^0x[0-9a-fA-F]{64}$/)
+  assert.match(file.viewingKey, /^0x[0-9a-fA-F]{1,64}$/)
+  assert.equal(BigInt(file.viewingKey), k)
+  assert.equal(file.vaultOwner, owner.address)
+  assert.match(file.rpcUrl, /^https:\/\//)
+  assert.equal(file.deployment, "bnb-testnet.json")
 })

@@ -30,6 +30,7 @@ import { Logo } from "@/components/typhoon/storm"
 import { agentStatus } from "@/lib/agents"
 import type { Page } from "@/lib/router"
 import { networkName } from "@/lib/typhoon/deployments"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
@@ -178,9 +179,13 @@ function NetworkLine() {
   )
 }
 
+/** What BNB Chain testnet doesn’t have yet: shown in the sidebar as "Coming soon". */
+export const BNB_SOON: readonly Page[] = ["positions", "spending", "trading"]
+
 export function AppSidebar({ current }: { current: Page }) {
   const t = useTyphoon()
-  return <DashboardSidebar current={current} items={NAV} agent={<AgentGroupLabel />} network={<NetworkLine />}
+  const items = isBnb(t.settings.chainId) ? NAV.map((n) => ({ ...n, comingSoon: BNB_SOON.includes(n.page) })) : NAV
+  return <DashboardSidebar current={current} items={items} agent={<AgentGroupLabel />} network={<NetworkLine />}
     count={t.connected ? t.session.vaults?.length : undefined}
     needsRules={t.connected && t.session.vault !== undefined && !t.session.version} />
 }

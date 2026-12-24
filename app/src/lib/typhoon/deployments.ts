@@ -137,6 +137,7 @@ export function networkName(chainId: string): string {
   const id = normalizeChainId(chainId)
   if (id === "SN_SEPOLIA") return "Starknet Sepolia (test network)"
   if (id === "SN_MAIN") return "Starknet"
+  if (chainId === "BNB_TESTNET") return "BNB Chain (test network)"
   return "an unsupported network"
 }
 

@@ -16,18 +16,38 @@ import { AgentAvatar } from "@/components/typhoon/agent-avatar"
 import { CopyButton } from "@/components/typhoon/copy-button"
 import { PageHeader, Panel, Section, Steps } from "@/components/typhoon/layout"
 import { hrefOf } from "@/lib/router"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
 /** The one thing the human ever does to set up an agent: say this to it. */
 const SKILL_NAME = "typhoon-agentic-wallet"
 export const SETUP_SENTENCE = `install the skill ${SKILL_NAME} from skills.sh`
-const [BEFORE_SKILL, AFTER_SKILL] = SETUP_SENTENCE.split(SKILL_NAME)
 /** The same install, run by the owner in a terminal instead. */
 export const INSTALL_COMMAND = "npx skills add typhoonmixer/typhoon-agentic-wallet"
 
+/** BNB Chain testnet's skill: typhoon-agent-wallet-evm, from its repository's main branch. */
+const BNB_SKILL_NAME = "typhoon-agent-wallet-evm"
+const BNB_SKILL_URL = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/typhoon-agent-wallet-evm"
+const BNB_SETUP_SENTENCE = `install the skill ${BNB_SKILL_NAME} from github.com/typhoonmixer/typhoon-agentic-wallet-evm`
+
+/** The skill for the network the app is on. */
+function useSkill() {
+  const bnb = isBnb(useTyphoon().settings.chainId)
+  return bnb
+    ? { name: BNB_SKILL_NAME, sentence: BNB_SETUP_SENTENCE, command: `npx skills add ${BNB_SKILL_URL}`, docs: BNB_SKILL_URL }
+    : {
+        name: SKILL_NAME,
+        sentence: SETUP_SENTENCE,
+        command: INSTALL_COMMAND,
+        docs: import.meta.env.BASE_URL + "skill/typhoon-agentic-wallet/SKILL.md",
+      }
+}
+
 /** The sentence as it will look in the owner's chat with their agent, with the agent about to reply. */
 function Hero() {
+  const skill = useSkill()
+  const [before, after] = skill.sentence.split(skill.name)
   return (
     <Panel className="overflow-hidden" role="region" aria-labelledby="say-this-title">
       <div className="flex flex-col gap-1 px-6 pt-6 sm:px-8 sm:pt-7">
@@ -39,12 +59,12 @@ function Hero() {
       <div className="mx-6 mt-5 flex flex-col gap-3 rounded-xl border bg-muted/25 p-4 sm:mx-8 sm:p-5">
         <div className="flex items-end justify-end gap-2.5">
           <p className="max-w-[30rem] rounded-2xl rounded-br-md bg-primary px-4 py-3 text-lg leading-snug font-medium text-primary-foreground sm:text-xl">
-            {BEFORE_SKILL}
+            {before}
             {/* The skill's name never breaks at its hyphens. */}
             <span className="whitespace-nowrap" translate="no">
-              {SKILL_NAME}
+              {skill.name}
             </span>
-            {AFTER_SKILL}
+            {after}
           </p>
           <span className="mb-1 text-xs text-muted-foreground">You</span>
         </div>
@@ -64,7 +84,7 @@ function Hero() {
         </div>
       </div>
       <div className="flex flex-col gap-3 px-6 pt-5 pb-6 sm:flex-row sm:items-center sm:px-8 sm:pb-7">
-        <CopyButton value={SETUP_SENTENCE} label="Copy sentence" variant="default" size="default" />
+        <CopyButton value={skill.sentence} label="Copy sentence" variant="default" size="default" />
         <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
           Send it the way you normally talk to your agent, in a chat or by voice. It works with AI agents that use skills, like
           Claude, Codex, Cursor and OpenClaw.
@@ -82,9 +102,9 @@ function Hero() {
             className="w-full overflow-x-auto rounded-lg border bg-muted/40 px-3 py-2 font-mono text-[0.8125rem] whitespace-nowrap"
             translate="no"
           >
-            {INSTALL_COMMAND}
+            {skill.command}
           </code>
-          <CopyButton value={INSTALL_COMMAND} label="Copy command" />
+          <CopyButton value={skill.command} label="Copy command" />
         </div>
       </div>
     </Panel>
@@ -255,6 +275,7 @@ function SafeByDesign() {
 }
 
 export function DeveloperPage() {
+  const skill = useSkill()
   return (
     <div className="flex flex-col">
       <PageHeader
@@ -273,7 +294,7 @@ export function DeveloperPage() {
       </div>
       <div className="mt-10 flex justify-center">
         <a
-          href={import.meta.env.BASE_URL + "skill/typhoon-agentic-wallet/SKILL.md"}
+          href={skill.docs}
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-1 rounded-sm text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

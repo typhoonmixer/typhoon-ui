@@ -12,6 +12,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { isBnb } from "@/lib/network-choice"
 import { download, setupFileName } from "@/lib/typhoon/format"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { Panel } from "./layout"
@@ -54,7 +55,7 @@ export function HandoffCard() {
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap gap-2 md:w-56 md:flex-col md:items-stretch">
-          <Button onClick={() => download(setupFileName(name), handoff)}>
+          <Button onClick={() => download(setupFileName(name, isBnb(t.settings.chainId)), handoff)}>
             <DownloadIcon data-icon="inline-start" />
             Download setup file
           </Button>

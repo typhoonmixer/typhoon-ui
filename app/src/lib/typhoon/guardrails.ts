@@ -13,11 +13,15 @@ import {
 } from "./core/index.ts"
 import { formatUnits, parseUnits } from "../units.ts"
 import { networkProtocols } from "./networks.ts"
+import { bnbSelected } from "../network-choice.ts"
 import { type TradingDraft, rulesToTradingDraft, tradingDraftToRules } from "./trading.ts"
 
-/** ≈ 2 s per Starknet block. Only used to translate days/hours into block counts for display. */
-export const BLOCKS_PER_HOUR = 1_800n
-export const BLOCKS_PER_DAY = 43_200n
+/**
+ * Blocks in an hour: about 2 s per Starknet block, 0.45 s per BNB Chain testnet block (measured
+ * 2026-12-24). Used to turn hours and days into the block counts the rules are written in.
+ */
+export const BLOCKS_PER_HOUR = bnbSelected ? 8_000n : 1_800n
+export const BLOCKS_PER_DAY = 24n * BLOCKS_PER_HOUR
 export const WINDOW_PRESETS: [string, bigint][] = [
   ["1 hour", BLOCKS_PER_HOUR],
   ["1 day", BLOCKS_PER_DAY],
@@ -344,7 +348,8 @@ function usdcLimits(
   return { usdcMaxPerTx: perTx, usdcMaxPerWindow: perWindow }
 }
 
-const addressText = (x: bigint): string => `0x${x.toString(16).padStart(64, "0")}`
+/** An address as the owner reads it: 40 hex digits on BNB Chain, a 64-digit felt on Starknet. */
+const addressText = (x: bigint): string => `0x${x.toString(16).padStart(bnbSelected ? 40 : 64, "0")}`
 
 /**
  * The saved guardrails, decrypted, as the draft the owner edits: the inverse of

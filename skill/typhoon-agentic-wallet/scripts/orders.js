@@ -241,6 +241,15 @@ export async function runOrder(order, deps) {
                 break;
             }
             case "funded": {
+                if (deps.checkAlreadyFunded) {
+                    const existing = await deps.checkAlreadyFunded(order);
+                    if (existing) {
+                        step("paid", { result: existing, paidAt: now() });
+                        deps.record?.(ledgerEntry(order));
+                        deps.paid?.(order);
+                        break;
+                    }
+                }
                 // A fresh quote: the authorization's five minutes start now.
                 const q = await deps.laso.quote(order.path, order.query);
                 const price = BigInt(q.requirement.amount);

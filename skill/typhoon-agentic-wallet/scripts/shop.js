@@ -12,7 +12,12 @@
 //   typhoon-agent card cancel --order <id>
 //   typhoon-agent orders
 //   typhoon-agent giftcard search --q <brand> [--country <CC>] | buy --id <product> --amount <face value> [--country <CC>] [--max-usd <USD>] [--why <text>] | show --id <card id>
-//   typhoon-agent reloadable fund --amount <USD> --merchant <subscription> [--why <text>] | reloadable create --amount <USD> [--reusable]
+//   typhoon-agent reloadable setup [--email <email>|--phone <phone>] [--code <6-digits> --consent] [--holder-ip <ip>] [--fields <json>]
+//   typhoon-agent reloadable balance | reloadable status
+//   typhoon-agent reloadable fund --amount <USD> --merchant <subscription> [--why <text>] [--create] [--reusable|--single-use] [--from-laso-balance]
+//   typhoon-agent reloadable fund-from-balance --amount <USD> [--create] [--reusable|--single-use]
+//   typhoon-agent reloadable create --amount <USD> [--reusable|--single-use]
+//   typhoon-agent reloadable withdraw (--all | --amount <USD>) [--card <id>] [--to-laso-balance]
 //   typhoon-agent subscriptions check               (the reloadable card's charges against the subscriptions bought)
 //   typhoon-agent payout --platform venmo|paypal --to <phone|email> --first <name> --last <name> --amount <USD> [--why <text>]
 //   typhoon-agent payout-status --id <payment id> | payout-recipients --platform venmo|paypal
@@ -31,7 +36,8 @@ import { checkProductPage } from "./product-page.js";
 import { BaseReader, BASE, evmAddressOf, lasoSeedOf, serviceWalletKey, usdcText, usdcUnits } from "./evm.js";
 import { Laso, LasoError, LasoSessionFile, LASO } from "./laso.js";
 import { OrderBook, PRODUCTS, findUsaCard, ledgerCsv, runOrder } from "./orders.js";
-import { SERVICES, serviceByKind, serviceById, serviceMode } from "./services.js";
+import { assertReloadableReady, checkReloadableAlreadyFunded, fundReloadableFromAccountBalance, readReloadableBalance, runReloadableSetup, tryAutoFundFromLasoBalance, waitAndCreateReloadableCard, withdrawReloadableBalance } from "./reloadable.js";
+import { SERVICES, ServiceRouteError, serviceByKind, serviceById, serviceMode } from "./services.js";
 export const SHOP_COMMANDS = new Set(["wallets", "card-wallet", "approvals", "shop", "card", "orders", "giftcard", "payout", "payout-status", "payout-recipients", "pay-bill", "bank-recipients", "reloadable", "subscriptions", "push", "laso-link", "ledger", "profile"]);
 const TELL_HUMAN_SETUP = "To let me buy things for you in the real world, open the Typhoon app, go to Agents, choose me, click \"Download setup file\" and tell me when it's downloaded.";
 /** How long a rerun of an order waits for the owner's approval before it stops (it can run again). */
@@ -195,7 +201,7 @@ export async function shopCommand(command, args, ctx) {
         });
     };
     /** Runs an order of `service` and prints where it ended, or what to do next. */
-    const run = async (service, order) => {
+    const run = async (service, order, opts = {}) => {
         await ctx.mainnet();
         await base.checkChain();
         const laso = lasoFor(service);
@@ -212,13 +218,40 @@ export async function shopCommand(command, args, ctx) {
                 clear: clearFor(service),
                 fund: (needed, cap) => ctx.fundWallet(needed, wallet, cap),
                 release: (reservation) => ctx.releaseReservation(reservation),
-                findPaid: (o) => (o.product === "usa" ? findUsaCard(laso, o, taken) : Promise.resolve(undefined)),
+                checkAlreadyFunded: (o) => (o.product === "reloadable-fund" ? checkReloadableAlreadyFunded({ laso, base, wallet, order: o }) : Promise.resolve(undefined)),
+                findPaid: (o) => (o.product === "usa" ? findUsaCard(laso, o, taken) : o.product === "reloadable-fund" ? checkReloadableAlreadyFunded({ laso, base, wallet, order: o }) : Promise.resolve(undefined)),
                 // An approved purchase, paid: the owner reviewed this service again.
                 paid: (o) => {
                     if (o.approval)
                         book.unfreeze(service.kind);
                 },
             });
+            if (opts.createCard && done.state === "done") {
+                const created = await waitAndCreateReloadableCard({
+                    laso,
+                    wallet,
+                    amountText: opts.createCard.amountText ?? done.amountText,
+                    reusable: opts.createCard.reusable,
+                });
+                if (created.created) {
+                    done.result = { ...(done.result ?? {}), cardId: created.card.cardId, last4: created.card.last4, reusable: created.card.reusable };
+                    book.save(done);
+                    print({ ok: true, ...orderOutput(done), issuerBalanceUsd: created.issuerBalanceUsd, card: created.card, cardId: created.card.cardId, next: created.next });
+                    return;
+                }
+                done.result = { ...(done.result ?? {}), createPending: { amountText: opts.createCard.amountText ?? done.amountText, reusable: opts.createCard.reusable } };
+                book.save(done);
+                print({
+                    ok: true,
+                    ...orderOutput(done),
+                    confirming: true,
+                    issuerBalanceUsd: created.issuerBalanceUsd,
+                    neededUsd: created.neededUsd,
+                    message: "Funding succeeded and is still confirming on Laso's side. Run the next command once the balance reflects the deposit (do not re-fund).",
+                    next: created.next,
+                });
+                return;
+            }
             // A debit card payout's link is shown once, for its recipient (never saved).
             print({ ok: true, ...orderOutput(done), ...(done.redemptionUrl ? { redemptionUrl: done.redemptionUrl } : {}), ...nextStep(done) }, { reveal: Boolean(done.redemptionUrl) });
         }
@@ -519,25 +552,150 @@ export async function shopCommand(command, args, ctx) {
         }
         case "reloadable": {
             const service = serviceByKind(4);
+            const parseReusable = (a) => {
+                const r = hasFlag(a, "reusable");
+                const s = hasFlag(a, "single-use");
+                if (r && s)
+                    throw new Error("pass only one of --reusable or --single-use");
+                return !s;
+            };
+            const fundFromLasoBalance = async (a, create, reusable) => {
+                const laso = lasoFor(service);
+                const { address } = walletOf(service);
+                const funded = await fundReloadableFromAccountBalance({ laso, amountText: a.text });
+                if (create) {
+                    const created = await waitAndCreateReloadableCard({ laso, wallet: address, amountText: a.text, reusable });
+                    if (created.created) {
+                        print({ ok: true, ...funded, issuerBalanceUsd: created.issuerBalanceUsd, card: created.card, cardId: created.card.cardId, next: created.next });
+                        return;
+                    }
+                    print({
+                        ok: true,
+                        ...funded,
+                        confirming: true,
+                        issuerBalanceUsd: created.issuerBalanceUsd,
+                        neededUsd: created.neededUsd,
+                        message: "Top-up from Laso account balance submitted and still confirming. Run the next command once the balance reflects the deposit (do not re-fund).",
+                        next: created.next,
+                    });
+                    return;
+                }
+                print({ ok: true, ...funded, next: `typhoon-agent reloadable create --amount ${a.text}${reusable ? " --reusable" : " --single-use"}` });
+            };
+            if (sub === "setup") {
+                const rawFields = optionalFlag(rest, "fields");
+                let fields;
+                if (rawFields !== undefined) {
+                    try {
+                        fields = JSON.parse(rawFields);
+                    }
+                    catch {
+                        throw new Error('--fields must be valid JSON (e.g. {"national_id_number":"..."})');
+                    }
+                    if (!fields || typeof fields !== "object" || Array.isArray(fields))
+                        throw new Error("--fields must be a JSON object");
+                }
+                const out = await runReloadableSetup(lasoFor(service), {
+                    code: optionalFlag(rest, "code"),
+                    consent: hasFlag(rest, "consent"),
+                    email: optionalFlag(rest, "email"),
+                    phone: optionalFlag(rest, "phone"),
+                    holderIp: optionalFlag(rest, "holder-ip"),
+                    fields,
+                });
+                print(out);
+                return;
+            }
+            if (sub === "balance" || sub === "status") {
+                const out = await readReloadableBalance({ laso: lasoFor(service), base, wallet: walletOf(service).address });
+                print(out);
+                return;
+            }
+            if (sub === "fund-from-balance") {
+                const a = dollars(rest, "amount", 5, 10000);
+                return fundFromLasoBalance(a, hasFlag(rest, "create"), parseReusable(rest));
+            }
             if (sub === "fund") {
+                const create = hasFlag(rest, "create");
+                const reusable = parseReusable(rest);
+                if (hasFlag(rest, "from-laso-balance")) {
+                    const a = dollars(rest, "amount", 5, 10000);
+                    return fundFromLasoBalance(a, create, reusable);
+                }
+                // Strict pre-flight gate BEFORE bridging any USDC from Starknet to Base.
+                await assertReloadableReady(lasoFor(service));
                 const resumed = resume(rest);
                 if (resumed)
-                    return run(resumed.service, resumed.order);
+                    return run(resumed.service, resumed.order, create ? { createCard: { amountText: resumed.order.amountText, reusable } } : {});
                 const extra = await story(rest);
                 if (!extra.merchant)
                     throw new Error("missing --merchant: the subscription this top-up pays (your human sees it, and charges by anyone else freeze the card's service)");
                 const a = dollars(rest, "amount", 5, 10000);
-                return run(service, newOrder("reloadable-fund", { amount: a.text }, a.text, a.units + 10000n, extra));
+                // Auto-use existing Laso account balance for free before bridging or paying x402.
+                const autoFunded = await tryAutoFundFromLasoBalance({
+                    laso: lasoFor(service),
+                    wallet: walletOf(service).address,
+                    amountText: a.text,
+                    create,
+                    reusable,
+                });
+                if (autoFunded) {
+                    book.record({
+                        at: new Date().toISOString(),
+                        type: "purchase",
+                        product: "reloadable-fund",
+                        amount: a.text,
+                        merchant: extra.merchant,
+                        ...(extra.category ? { category: extra.category } : {}),
+                        ...(autoFunded.cardId ? { cardId: autoFunded.cardId } : {}),
+                        ...(autoFunded.card?.last4 ? { last4: autoFunded.card.last4 } : {}),
+                    });
+                    print(autoFunded);
+                    return;
+                }
+                return run(service, newOrder("reloadable-fund", { amount: a.text }, a.text, a.units + 10000n, extra), create ? { createCard: { amountText: a.text, reusable } } : {});
             }
             if (sub === "create") {
+                await assertReloadableReady(lasoFor(service));
                 const a = dollars(rest, "amount", 1, 10000);
+                const reusable = parseReusable(rest);
                 const { address } = walletOf(service);
-                const answer = await lasoFor(service).call("POST", "/create-reloadable-card", { body: { usd_amount: Number(a.text), reusable: hasFlag(rest, "reusable") }, idempotencyKey: `typhoon-${address}-${a.text}-${new Date().toISOString().slice(0, 16)}` });
+                const answer = await lasoFor(service).call("POST", "/create-reloadable-card", { body: { usd_amount: Number(a.text), reusable }, idempotencyKey: `typhoon-${address}-${a.text}-${new Date().toISOString().slice(0, 16)}` });
                 const c = answer?.card ?? {};
                 print({ ok: true, cardId: c.card_id, last4: c.last4, expiry: c.expiry, status: c.status, balanceUsd: c.balance, spendLimitUsd: c.spend_limit, reusable: c.reusable, next: `typhoon-agent card show --type reloadable --id ${c.card_id}` });
                 return;
             }
-            throw new Error("usage: typhoon-agent reloadable fund --amount <USD> --merchant <subscription> | create --amount <USD> [--reusable]");
+            if (sub === "withdraw") {
+                const forbidden = ["to", "address", "destination", "destination-address", "recipient", "wallet", "chain", "network", "token", "currency"];
+                for (const name of forbidden) {
+                    if (optionalFlag(rest, name) !== undefined || hasFlag(rest, name))
+                        throw new ServiceRouteError(service, "/withdraw-card-balance", "only back to its own Laso balance or own Base wallet");
+                }
+                const all = hasFlag(rest, "all");
+                const rawAmount = optionalFlag(rest, "amount");
+                const amountText = rawAmount !== undefined ? dollars(rest, "amount", 2, 10000).text : undefined;
+                const cardId = optionalFlag(rest, "card");
+                const toLasoBalance = hasFlag(rest, "to-laso-balance");
+                const out = await withdrawReloadableBalance({
+                    laso: lasoFor(service),
+                    wallet: walletOf(service).address,
+                    amountText,
+                    all,
+                    cardId,
+                    toLasoBalance,
+                });
+                book.record({
+                    at: new Date().toISOString(),
+                    type: "reloadable-withdraw",
+                    amount: out.amountText,
+                    destination: out.destination,
+                    ...(out.destinationAddress ? { destinationAddress: out.destinationAddress } : {}),
+                    ...(out.withdrawalId ? { withdrawalId: out.withdrawalId } : {}),
+                });
+                print(out);
+                return;
+            }
+            throw new Error("usage: typhoon-agent reloadable setup | balance | status | fund --amount <USD> --merchant <subscription> [--create] [--reusable|--single-use] [--from-laso-balance] | fund-from-balance --amount <USD> [--create] | create --amount <USD> [--reusable|--single-use] | withdraw (--all | --amount <USD>) [--card <id>] [--to-laso-balance]");
         }
         case "subscriptions": {
             if (sub !== "check")
@@ -568,14 +726,18 @@ export async function shopCommand(command, args, ctx) {
             const service = serviceById(flag(args, "service"));
             const kyc = hasFlag(args, "kyc");
             const answer = await lasoFor(service).call("GET", kyc ? "/get-kyc-link" : "/get-auth-link");
+            const isSubsKyc = kyc && service.id === "subscriptions";
             print({
                 ok: true,
                 service: service.id,
                 url: kyc ? answer?.kyc_url : answer?.auth_url,
                 ...(answer?.expires_in ? { expiresInSeconds: answer.expires_in } : {}),
-                tellHuman: kyc
-                    ? `Open this link to verify your identity with Laso for ${service.name} (each service has its own Laso account). Only you can do it: I must not fill it in.`
-                    : `Open this link to see the Laso account I use for ${service.name}: cards, payments, refunds. It works once, for 15 minutes.`,
+                tellHuman: isSubsKyc
+                    ? `Open this link to complete your one-time identity verification with Laso for ${service.name}: ${answer?.kyc_url}. Only you can complete it. Once you are done, let me know — I will send a 6-digit confirmation code to your email right here in chat to finish activating your reloadable card.`
+                    : kyc
+                        ? `Open this link to verify your identity with Laso for ${service.name} (each service has its own Laso account). Only you can do it: I must not fill it in.`
+                        : `Open this link to see the Laso account I use for ${service.name}: cards, payments, refunds. It works once, for 15 minutes.`,
+                ...(isSubsKyc ? { next: "After your human completes identity verification, run: typhoon-agent reloadable setup" } : {}),
             });
             return;
         }

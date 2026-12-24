@@ -1,4 +1,8 @@
-import { AppSidebar } from "@/components/app-sidebar"
+import { AppSidebar, BNB_SOON, PAGE_TITLES } from "@/components/app-sidebar"
+import { PageHeader, Section } from "@/components/typhoon/layout"
+import { Badge } from "@/components/ui/badge"
+import { isBnb } from "@/lib/network-choice"
+import { useTyphoon } from "@/lib/typhoon/store"
 import { MobileNav } from "@/components/mobile-nav"
 import { HistoryPage } from "@/pages/agent-history"
 import { SiteHeader } from "@/components/site-header"
@@ -41,14 +45,30 @@ const PAGES: Record<Page, () => React.ReactNode> = {
   approve: ApprovePage,
 }
 
+/** A page BNB Chain testnet doesn't have yet, in the same frame as the others. */
+function ComingSoon({ page }: { page: Page }) {
+  return (
+    <div className="flex flex-col">
+      <PageHeader title={PAGE_TITLES[page]} actions={<Badge variant="secondary">Coming soon</Badge>} />
+      <Section title="Coming soon on BNB Chain">
+        <p className="text-sm text-muted-foreground">
+          Your agent can already send private WBNB payments within its guardrails. This part of Typhoon comes to BNB Chain next.
+        </p>
+      </Section>
+    </div>
+  )
+}
+
 export function App() {
   const page = usePage()
+  const t = useTyphoon()
+  const soon = isBnb(t.settings.chainId) && (BNB_SOON.includes(page) || page === "approve")
   const Current = PAGES[page]
   return (
     <AgentSwitchProvider>
       <Dashboard page={page} sidebar={<AppSidebar current={page} />} header={<SiteHeader page={page} />}>
         <RegistryNotice />
-        <Current />
+        {soon ? <ComingSoon page={page} /> : <Current />}
       </Dashboard>
     </AgentSwitchProvider>
   )

@@ -1189,7 +1189,20 @@ function screeningVerdictFrom(error) {
 /** What a failed command prints. */
 function failureOf(error) {
     if (error instanceof LasoError) {
-        return { ok: false, code: error.code, reason: error.message, final: error.final, ...(error.charged === false ? { charged: false } : {}), ...(error.tellHuman ? { tellHuman: error.tellHuman } : {}) };
+        return {
+            ok: false,
+            code: error.code,
+            reason: error.message,
+            final: error.final,
+            ...(error.charged === false ? { charged: false } : {}),
+            ...(error.tellHuman ? { tellHuman: error.tellHuman } : {}),
+            ...(error.next ? { next: error.next } : {}),
+            ...(error.setup ? { setup: error.setup } : {}),
+            ...(error.kycUrl ? { kycUrl: error.kycUrl } : {}),
+            ...(error.verificationUrl ? { verificationUrl: error.verificationUrl } : {}),
+            ...(error.requiredFields ? { requiredFields: error.requiredFields } : {}),
+            ...(error.prefill ? { prefill: error.prefill } : {}),
+        };
     }
     if (error instanceof Error && error.name === "ScreenedProofError") {
         // The paymaster's screened proof: final unless trying again can succeed at no extra cost.

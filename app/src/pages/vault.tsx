@@ -12,6 +12,7 @@ import { PageHeader, Section, SettingCard, Steps } from "@/components/typhoon/la
 import { StatusAlert } from "@/components/typhoon/status-alert"
 import { navigate } from "@/lib/router"
 import { cn } from "@/lib/utils"
+import { isBnb } from "@/lib/network-choice"
 import { type AgentMode, defaultVaultLabel, useTyphoon } from "@/lib/typhoon/store"
 
 /**
@@ -19,6 +20,8 @@ import { type AgentMode, defaultVaultLabel, useTyphoon } from "@/lib/typhoon/sto
  * docs/VAULT.md, copied into public/docs by `npm run docs`. This page stays non-technical.
  */
 const VAULT_DOCS = import.meta.env.BASE_URL + "docs/VAULT.md"
+/** On BNB Chain testnet: how Typhoon runs inside Veil's compute transfer (EVM-next/README.md). */
+const BNB_DOCS = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/blob/main/README.md"
 
 const link = "text-foreground underline decoration-faint underline-offset-4 hover:decoration-foreground"
 
@@ -117,20 +120,66 @@ function CreateVault() {
   const another = count > 0
   const [name, setName] = React.useState("")
   const [avatar, setAvatar] = React.useState<AvatarCode>(() => defaultAvatar(count))
+  const bnb = isBnb(t.settings.chainId)
   const [mode, setMode] = React.useState<AgentMode>("private")
   const agentName = name.trim() || defaultVaultLabel(count)
   const busy = t.busy.vault || t.creation?.state === "running"
   const c = t.creation
   const showProgress = c !== undefined && (c.state === "running" || (c.state === "error" && c.created))
   return (
+    <AgentCreationForm count={count} name={name} setName={setName} avatar={avatar} setAvatar={setAvatar}
+      busy={busy} mode={mode} setMode={setMode}
+      bnb={bnb}
+      note={
+        bnb
+          ? mode === "private"
+            ? "Your wallet asks you to sign twice (free). Typhoon pays the network fee, so your wallet never appears on-chain. Smart contract wallets aren’t supported yet."
+            : "Your wallet asks you to sign twice (free) and approve one transaction, paid in test BNB. Smart contract wallets aren’t supported yet."
+          : walletNote(Boolean(t.session.seed), count === 0, agentName) + " Multisig and passkey wallets aren’t supported yet."
+      }
+      onCreate={() => void t.createVault(name, mode, avatar)}
+      onCancel={another ? () => { t.setCreatingVault(false); navigate("agents") } : undefined}
+      progress={showProgress && <CreationPanel />}
+      status={<StatusAlert status={t.status.vault} />} />
+  )
+}
+
+export function AgentCreationHeader({another = false}: {another?: boolean}) {
+  return <PageHeader
+    title={another ? "Add another agent" : "Add your first agent"}
+    description="Each agent gets its own account with its own money, guardrails and setup file. Agents can never spend from each other."
+  />
+}
+
+export function AgentCreationForm({
+  count, name, setName, avatar, setAvatar, busy, mode, setMode, note, onCreate, onCancel, progress, status, bnb = false, blocked = false,
+}: {
+  count: number
+  name: string
+  setName: (name: string) => void
+  avatar: AvatarCode
+  setAvatar: (avatar: AvatarCode) => void
+  busy: boolean
+  mode: AgentMode
+  setMode: (mode: AgentMode) => void
+  note: React.ReactNode
+  onCreate: () => void
+  onCancel?: () => void
+  progress?: React.ReactNode
+  status?: React.ReactNode
+  bnb?: boolean
+  blocked?: boolean
+}) {
+  const agentName = name.trim() || defaultVaultLabel(count)
+  return (
     <div className="grid items-start gap-6 @4xl/main:grid-cols-[minmax(0,1fr)_22rem]">
-      {showProgress ? (
-        <CreationPanel />
+      {progress ? (
+        progress
       ) : (
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (!busy) void t.createVault(name, mode, avatar)
+          if (!busy && !blocked) onCreate()
         }}
       >
         <SettingCard
@@ -142,27 +191,23 @@ function CreateVault() {
             <span className="flex items-start gap-2">
               <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
               <span>
-                {walletNote(Boolean(t.session.seed), count === 0, agentName)}{" "}
-                Multisig and passkey wallets aren’t supported yet.
+                {note}
               </span>
             </span>
           }
           action={
             <>
-              {another && (
+              {onCancel && (
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => {
-                    t.setCreatingVault(false)
-                    navigate("agents")
-                  }}
+                  onClick={onCancel}
                   disabled={busy}
                 >
                   Cancel
                 </Button>
               )}
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" disabled={busy || blocked}>
                 {busy ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
                 {busy ? `Creating ${agentName}…` : `Create ${agentName}`}
               </Button>
@@ -194,7 +239,7 @@ function CreateVault() {
           </div>
           <AvatarPicker value={avatar} onChange={setAvatar} disabled={busy} />
           <ModeChoice value={mode} onChange={setMode} disabled={busy} />
-          <StatusAlert status={t.status.vault} />
+          {status}
         </SettingCard>
       </form>
       )}
@@ -203,7 +248,7 @@ function CreateVault() {
           <Steps items={STEPS.map(([title, body]) => ({ title, body }))} />
           <p className="border-t pt-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
             Curious how it works under the hood? Read the{" "}
-            <a href={VAULT_DOCS} target="_blank" rel="noreferrer" className={link}>
+            <a href={bnb ? BNB_DOCS : VAULT_DOCS} target="_blank" rel="noreferrer" className={link}>
               technical guide
               <ArrowUpRightIcon className="ml-0.5 inline size-3.5 align-[-0.125em]" aria-hidden />
               <span className="sr-only">(opens in a new tab)</span>
@@ -259,10 +304,7 @@ export function VaultPage() {
   )
   return (
     <div className="flex flex-col">
-      <PageHeader
-        title={ready && count > 0 ? "Add another agent" : "Add your first agent"}
-        description="Each agent gets its own account with its own money, guardrails and setup file. Agents can never spend from each other."
-      />
+      <AgentCreationHeader another={ready && count > 0} />
       {body}
     </div>
   )

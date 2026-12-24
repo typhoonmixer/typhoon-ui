@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { hrefOf } from "@/lib/router"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { StatusAlert } from "./status-alert"
 import { Panel } from "./layout"
@@ -296,17 +297,19 @@ export function NoVaultEmpty() {
 export function UnsupportedNetwork() {
   const t = useTyphoon()
   const id = t.settings.chainId
-  const name = id === "SN_MAIN" ? "Mainnet" : id || "this network"
+  const bnb = isBnb(id)
+  const name = bnb ? "this network" : id === "SN_MAIN" ? "Mainnet" : id || "this network"
+  const target = bnb ? "BNB Chain testnet" : "Starknet mainnet"
   return (
     <Blocked
       tone="warning"
       title={`Typhoon isn’t deployed on ${name} yet`}
-      description="Switch your wallet to Starknet mainnet to keep going. Nothing changes for your wallet or its funds."
+      description={`Switch your wallet to ${target} to keep going. Nothing changes for your wallet or its funds.`}
       icon={<GlobeIcon className="size-6" aria-hidden />}
       action={
         <Button onClick={() => void t.switchToMainnet()} disabled={t.switching || t.busy.connect}>
           {t.switching && <Spinner data-icon="inline-start" />}
-          Switch to Starknet mainnet
+          Switch to {target}
         </Button>
       }
     />

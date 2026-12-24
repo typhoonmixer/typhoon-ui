@@ -126,7 +126,7 @@ function Balance() {
   )
 }
 
-/** "in 5 h 12 min", "in 12 min", "in 3 days": how long a number of blocks takes (about 2 s each). */
+/** "in 5 h 12 min", "in 12 min", "in 3 days": how long a number of blocks takes (at the network’s block rate). */
 function inTime(blocks: bigint): string {
   if (blocks <= 0n) return "now"
   if (blocks >= 2n * BLOCKS_PER_DAY) return `in ${(blocks + BLOCKS_PER_DAY / 2n) / BLOCKS_PER_DAY}\u00a0days`

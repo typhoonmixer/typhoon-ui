@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 // Keeps the agent's secrets out of what its command prints. An AI agent reads that output into its
 // context (and its provider's logs), so a key must never appear there, even inside an error a
 // dependency raised: an RPC error that echoes a request, a prover log, a parse error that quotes
@@ -110,7 +111,51 @@ export function luhn(digits) {
 export function redactCardNumbers(text) {
     return text.replace(/(?<![0-9])[2-6](?:[ -]?[0-9]){12,18}(?![0-9])/g, (m) => (luhn(m.replace(/[ -]/g, "")) ? "[card number]" : m));
 }
-/** Bearer tokens (JWTs: three base64url parts, the first `eyJ`) in text, removed. */
+const JWT = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
+/**
+ * The hosts whose human-only links (KYC, card-issuer identity verification, account links) carry a
+ * token the human must open: `laso.finance`, `agentcard.sh` and their subdomains.
+ */
+const HUMAN_LINK_HOST = /^(?:[a-z0-9-]+\.)*(?:laso\.finance|agentcard\.sh)$/;
+/**
+ * Whether `candidate` (an `https://…` run of text) is a link a human opens on Laso's own hosts:
+ * parsed as a URL, it must be HTTPS, carry no user info (`https://laso.finance@another.example/`),
+ * and its host must be exactly `laso.finance` / `agentcard.sh` or a subdomain of one.
+ */
+export function isHumanLink(candidate) {
+    let url;
+    try {
+        url = new URL(candidate);
+    }
+    catch {
+        return false;
+    }
+    if (url.protocol !== "https:" || url.username || url.password)
+        return false;
+    return HUMAN_LINK_HOST.test(url.hostname.replace(/\.$/, ""));
+}
+/**
+ * Bearer tokens (JWTs: three base64url parts, the first `eyJ`) in text, removed, except a JWT that
+ * is part of a human-only HTTPS link on Laso's hosts (`isHumanLink`), such as the
+ * `https://api.agentcard.sh/kyc/verify?token=eyJ…` link the human opens to finish verification.
+ */
 export function redactTokens(text) {
-    return text.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[redacted token]");
+    // Each `https://` URL in the text (up to whitespace, a quote, or a bracket) is checked whole:
+    // a Laso host named inside another URL's path, query or fragment is part of that URL.
+    const keep = [];
+    // A fresh value per call, so text that happens to contain a marker-like run is never rewritten.
+    const mark = randomUUID();
+    const shielded = text.replace(/https:\/\/[^\s"'<>`]*/gi, (candidate) => {
+        // Sentence punctuation right after a link is not part of it.
+        const trail = /[.,;:!?\)\]}]*$/.exec(candidate)[0];
+        const link = candidate.slice(0, candidate.length - trail.length);
+        JWT.lastIndex = 0;
+        if (!isHumanLink(link) || !JWT.test(link))
+            return candidate;
+        return link.replace(JWT, (jwt) => {
+            keep.push(jwt);
+            return `${mark}:${keep.length - 1}:${mark}`;
+        }) + trail;
+    });
+    return shielded.replace(JWT, "[redacted token]").replaceAll(new RegExp(`${mark}:(\\d+):${mark}`, "g"), (m, i) => keep[Number(i)] ?? m);
 }

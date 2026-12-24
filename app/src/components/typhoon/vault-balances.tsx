@@ -77,6 +77,11 @@ export function VaultBalances({ banner = false }: { banner?: boolean }) {
           ))}
         </ul>
       )}
+      {!hidden && (s.waitingPublic ?? 0n) > 0n && (
+        <p className={cn("text-sm", secondary)}>
+          {tokenAmount(s.waitingPublic!, 18)} WBNB waiting for your agent to make it private. It stays public until then.
+        </p>
+      )}
     </div>
   )
 }

@@ -475,13 +475,15 @@ Real-world):
 
 | Service (`--service`) | What it pays for | Commands | Laso's limits and fee |
 |---|---|---|---|
-| `usa-card` | a one-time US Visa card for one online shop | `card buy` | $5-1000, no fee |
-| `intl-card` | a one-time international card | `card buy --intl` | $100-1000, whole dollars, 3.8% |
-| `gift-cards` | gift cards (Amazon, Steam, …) | `giftcard buy` | $5-9000, ~4.8% |
-| `subscriptions` | a reloadable card for subscriptions | `reloadable fund`, `reloadable create` | $5-10000, no fee, identity check |
+| `usa-card` | a one-time US Visa card for one online shop | `card buy` | $5-1000, no fee, no KYC |
+| `intl-card` | a one-time international card | `card buy --intl` | $100-1000, whole dollars, 3.8%, no KYC |
+| `gift-cards` | gift cards (Amazon, Steam, …) | `giftcard buy` | $5-9000, ~4.8%, no KYC |
+| `subscriptions` | a reloadable card for subscriptions | `reloadable setup`, `reloadable fund --create`, `reloadable balance`, `reloadable withdraw` | $5-10000, no fee, 3-step verification |
 | `venmo-paypal` | paying a person on Venmo or PayPal | `payout` | $5-1000, 4.9%, $1.50 minimum, identity check |
 | `bank` | paying a bank account (a supplier, a bill) | `pay-bill` | $10-50000, 0.25%, $1.50 minimum, identity check |
 | `debit-payouts` | sending money to someone's debit card | `push` | $10-9541.98, 4.8%, $1.50 minimum |
+
+**Never ask your human about CLI commands or flags.** Run every command yourself and translate any required action into plain human steps (for example, opening a verification link, replying with a 6-digit email code, or confirming consent). For one-off purchases where no verification is wanted, use zero-KYC prepaid cards (`usa-card` or `intl-card`); use `subscriptions` (reloadable card) for recurring spend after its one-time 3-step verification.
 
 Each service has its **own wallet** on Base, yours alone, all derived from `TYPHOON_LASO_SEED` in
 your setup file. Each is its own Laso account (signing in is automatic) and may only use its
@@ -567,10 +569,36 @@ node scripts/typhoon-agent.mjs giftcard show --id CARD_ID
 # product's currency; for one not in US dollars give --max-usd, the most it may cost). show
 # prints the redemption code: same rule as card show.
 
-node scripts/typhoon-agent.mjs reloadable fund --amount 15.99 --merchant "Netflix" [--why TEXT]
-node scripts/typhoon-agent.mjs reloadable create --amount 15.99 [--reusable]
-# subscriptions (after the identity check): fund adds dollars to the subscriptions account's Laso
-# balance for that subscription, create makes a card that spends from it
+# Reloadable cards (subscriptions) follow three steps.
+# NEVER send your human to GET /get-auth-link (laso-link) or hunting through the Laso Home dashboard
+# for reloadable card setup or issuer linking — always use the native API flow in `reloadable setup`.
+# 1. One-time onboarding (KYC link -> auto-sends 6-digit email code -> single-turn verify + identity share):
+node scripts/typhoon-agent.mjs reloadable setup [--email EMAIL | --phone PHONE]
+node scripts/typhoon-agent.mjs reloadable setup --code 123456 --consent [--holder-ip IP]
+node scripts/typhoon-agent.mjs reloadable setup --fields '{"national_id_number":"..."}' [--holder-ip IP]
+#    When setup answers step "identity-fields" (the card issuer needs more information), the primary
+#    path is in chat: ask your human for each field in requiredFields, in plain words: their country's
+#    national ID or tax ID (such as CPF in Brazil, SSN in the US, or their country's equivalent) and
+#    their phone number with its country code. Confirm the name and address already saved in their
+#    Guardrails profile (prefill shows what is saved), then submit with --fields '<json>'.
+#    verificationUrl, when present, is an optional secondary link only; never offer it first.
+# 2. Check balances, pending top-ups, open cards, and setup status (read-only):
+node scripts/typhoon-agent.mjs reloadable balance
+# (alias: reloadable status)
+# 3. Fund and create the card in one flow (pre-flight gated; automatically uses Laso account balance for free before bridging; idempotent on retry; reusable by default):
+node scripts/typhoon-agent.mjs reloadable fund --amount 15.99 --merchant "Netflix" --create [--reusable | --single-use] [--why TEXT]
+# Or fund without creating yet, or move already-settled Laso account balance onto the card for free:
+node scripts/typhoon-agent.mjs reloadable fund-from-balance --amount 15.99 [--create] [--reusable | --single-use]
+node scripts/typhoon-agent.mjs reloadable fund --amount 15.99 --from-laso-balance [--create] [--reusable | --single-use]
+node scripts/typhoon-agent.mjs reloadable create --amount 15.99 [--reusable | --single-use]
+# 4. Withdraw unused reloadable card balance back to the subscriptions Base wallet (0% fee, $2-$10,000; never accepts external addresses):
+node scripts/typhoon-agent.mjs reloadable withdraw --all [--card CARD_ID]
+node scripts/typhoon-agent.mjs reloadable withdraw --amount 25.00 [--card CARD_ID] [--to-laso-balance]
+#    Sends USDC on Base directly to the subscriptions service's own derived Base wallet (usually
+#    within a few minutes; check `reloadable balance` until `baseWalletUsdc` updates). To return
+#    that Base USDC into the Starknet vault, generate CCTP deposit instructions with
+#    `bridge-in --chain base --amount <USDC_BASE_UNITS>` (sending the burn transaction from Base
+#    requires a small amount of Base ETH for gas), then run `claim --chain base --tx <0xBURN_TX_HASH>`.
 node scripts/typhoon-agent.mjs subscriptions check
 # the reloadable card's recent charges against the subscriptions you funded. A charge by any
 # other merchant freezes the service back to "ask every time" (until your human approves your
@@ -711,7 +739,8 @@ reams of paper for the office"):
    address (`profile`); if there is none, ask them to set it in the Typhoon app. Its `maxPerPurchase`
    must cover the total plus Laso's fee and Circle's (cents); if not, tell your human.
 3. `shop check --merchant NAME`. If `not_accepted`, tell your human and suggest a gift card for
-   that shop (`giftcard search`) instead.
+   that shop (`giftcard search`) instead. For a reloadable (subscription) card and a merchant you
+   have not checked yet, run `shop check --merchant NAME --card reloadable` before funding.
 4. `card buy --amount TOTAL [--digital] --merchant NAME --link PRODUCT_PAGE --cart "WHAT IS IN IT" --why "WHAT YOUR HUMAN ASKED"`:
    the total exactly, never a rounder or larger amount. If it stops with `APPROVAL_NEEDED`, send
    your human its `tellHuman` text, then run its `retry` command (it waits up to 10 minutes; run
@@ -733,6 +762,20 @@ balance`, and use it for the next purchase there or tell your human; `laso-link 
 usa-card` gives them the Laso account to ask for a refund. For subscriptions, fund the reloadable
 card only for the subscriptions your human named (`reloadable fund --merchant NAME`), and run
 `subscriptions check` after each billing date.
+
+### When a checkout declines a reloadable card
+
+If a merchant's checkout declines the reloadable (subscription) card:
+
+1. Stop entering the declined card again.
+2. Run `reloadable balance` and confirm to your human that the card balance is untouched, so they
+   know their funds are safe.
+3. Tell your human, in plain words (never ask them about CLI commands), that the merchant rejected
+   the virtual card, for example because of 3D Secure 2 (3DS) verification or prepaid/virtual card
+   restrictions.
+4. Never suggest or use your human's personal card or Stripe Link.
+5. Offer your human to keep the balance on the reloadable card and reuse it at another merchant, or
+   to withdraw or manage it through their Laso account.
 
 ## Error Codes & Recovery
 
@@ -799,6 +842,7 @@ card only for the subscriptions your human named (`reloadable fund --merchant NA
 | `ORDER_IN_PROGRESS` | another order has not finished | run the `retry` command it names, or `card cancel` it if your human no longer wants it |
 | `SERVICE_WALLET_WAITING` (`final: false`) | the bridged USDC has not reached Base yet | run the same `retry` command in a few minutes; nothing is bridged twice |
 | `PAYMENT_PENDING` (`final: false`) | a payment to Laso may still be submitted for a few minutes | run the `retry` command after the time it gives; it never pays twice |
+| `RELOADABLE_SETUP_REQUIRED` | reloadable card 3-step verification is incomplete; nothing was bridged or paid | run `reloadable setup` and relay `tellHuman` in plain language (never ask your human to run CLI commands) |
 | `ORDER_PAID_UNLINKED` | Laso was paid but the card could not be matched to the order | `card list`; tell your human, with the order, and give them `laso-link` |
 | `FUNDING_INTERRUPTED` / `FUNDING_UNCONFIRMED` | the order stopped while bridging | follow its `reason`: check `status` and `wallets`, cancel the order, start a new one (it bridges only what is missing) |
 | `LASO_PRICE_UNEXPECTED` | Laso quoted more than this order may cost; nothing was paid | stop; tell your human the quote |

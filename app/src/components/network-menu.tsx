@@ -7,8 +7,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
-export const bnbSelected =
-  new URLSearchParams(location.search).get("network") === "bnb-testnet"
+import { bnbSelected } from "@/lib/network-choice"
+
+export { bnbSelected }
 
 export function NetworkMenu({
   locked = false,

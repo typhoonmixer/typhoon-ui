@@ -26,6 +26,7 @@ import { STRK_TOKEN } from "@/lib/typhoon/core/keys"
 import { formatUnits, parseUnits } from "@/lib/units"
 import { formatAmount, hex } from "@/lib/typhoon/format"
 import { knownTokens } from "@/lib/typhoon/networks"
+import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 import { AgentSetupNotice } from "@/components/typhoon/agent-setup"
@@ -46,6 +47,13 @@ const DEPOSIT_PHASES: Phases = [
   ["Send from your wallet", ["wallet-send", "sending", "settling-in"]],
   ["Make it private", ["wallet-sign", "proving"]],
   ["Ready to spend", ["finishing", "done"]],
+]
+
+/** BNB Chain testnet: the owner sends public test WBNB, and the agent makes it private on its next run. */
+const BNB_DEPOSIT_PHASES: Phases = [
+  ["Get ready", ["preparing", "wallet-keys"]],
+  ["Send from your wallet", ["wallet-send", "sending", "settling-in"]],
+  ["Ready for your agent", ["finishing", "done"]],
 ]
 
 /** What each deposit step looks like to the owner. */
@@ -114,7 +122,7 @@ const METHODS: { value: FundingMethod; icon: LucideIcon; title: string; body: (a
     value: "private",
     icon: EyeOffIcon,
     title: "Private transfer",
-    body: (agent) => `Funds that are already private (STRK20) go straight to ${agent}.`,
+    body: (agent) => `Funds that are already private go straight to ${agent}.`,
   },
 ]
 
@@ -369,7 +377,12 @@ function DepositPanel({ busy }: { busy: boolean }) {
         </Button>
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-          Your wallet asks you to approve once or twice. Each time you add funds, Typhoon takes its 9.5 STRK fee from your agent’s balance; when your agent is low on STRK for its fees, the STRK added for them is shown above before you approve.
+          {isBnb(t.settings.chainId)
+            ? `Your wallet asks you to approve once or twice, paid in test BNB. ${t.vaultLabel} makes the funds private on its next run; until then they’re public.` +
+              (t.session.vaults?.find((v) => v.index === t.session.vaultIndex)?.linked === false
+                ? ` This deposit is a public transfer from your wallet to ${t.vaultLabel}’s account, so it shows that your wallet funded it. To keep ${t.vaultLabel} unlinked from you, send test WBNB to its account from a wallet that isn’t tied to you.`
+                : "")
+            : "Your wallet asks you to approve once or twice. Each time you add funds, Typhoon takes its 9.5 STRK fee from your agent’s balance; when your agent is low on STRK for its fees, the STRK added for them is shown above before you approve."}
         </p>
         {registration === "off" && (
           <p className="text-center text-[0.8125rem] text-muted-foreground">
@@ -380,12 +393,13 @@ function DepositPanel({ busy }: { busy: boolean }) {
       {funding && (
         <div role="status" aria-live="polite" data-testid="fund-progress">
           {funding.state === "running" ? (
-            <ProgressSteps step={funding.step} phases={DEPOSIT_PHASES} text={depositText(funding.step, funding.agent)} />
+            <ProgressSteps step={funding.step} phases={isBnb(t.settings.chainId) ? BNB_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent)} />
           ) : funding.state === "done" ? (
             <Alert variant="success">
               <CircleCheckIcon />
               <AlertDescription>
-                Done, {funding.amount}&nbsp;{funding.symbol} added. {funding.agent} can use it now.
+                Done, {funding.amount}&nbsp;{funding.symbol} added.{" "}
+                {isBnb(t.settings.chainId) ? `${funding.agent} makes it private on its next run.` : `${funding.agent} can use it now.`}
               </AlertDescription>
             </Alert>
           ) : (
@@ -472,7 +486,7 @@ function PrivatePanel() {
       <p className="flex items-start gap-2 border-t pt-4 text-[0.8125rem] text-muted-foreground">
         <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
         Only {name} can spend what you send, within the guardrails you set. Send from a wallet that makes private
-        (STRK20) transfers; a public transfer to this address doesn’t reach its private balance.
+        ({isBnb(t.settings.chainId) ? "Veil" : "STRK20"}) transfers; a public transfer to this address doesn’t reach its private balance.
       </p>
     </div>
   )

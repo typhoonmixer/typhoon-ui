@@ -14,6 +14,7 @@ import { RequireVault } from "@/components/typhoon/gate"
 import { PageHeader } from "@/components/typhoon/layout"
 import { Input } from "@/components/ui/input"
 import { matchesHistory } from "@/lib/history-search"
+import { isBnb } from "@/lib/network-choice"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -25,8 +26,9 @@ import { protocolName } from "@/lib/typhoon/networks"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { formatUnits } from "@/lib/units"
 
-/** A link to the transaction on a public block explorer (Voyager). */
+/** A link to the transaction on a public block explorer (Voyager, or BscScan on BNB Chain). */
 function txUrl(chainId: string, hash: string): string {
+  if (isBnb(chainId)) return `https://testnet.bscscan.com/tx/${hash}`
   const base = chainId === "SN_MAIN" ? "https://voyager.online" : "https://sepolia.voyager.online"
   return `${base}/tx/${hash}`
 }
@@ -81,7 +83,7 @@ function Row({ tx }: { tx: AgentTx }) {
   } else {
     Icon = SendIcon
     title = "Private payment"
-    detail = "Inside STRK20, recipient hidden"
+    detail = isBnb(t.settings.chainId) ? "Inside Veil, recipient hidden" : "Inside STRK20, recipient hidden"
   }
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,40%)] items-center gap-3 border-b px-4 py-3.5 last:border-b-0 sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,36%)] sm:px-5">
@@ -267,7 +269,7 @@ export function AgentHistory() {
             {t.vaultLabel}’s activity
           </h3>
           <p className="text-[0.8125rem] text-muted-foreground">
-            Read from Starknet. Private payment recipients stay hidden.
+            Read from {isBnb(t.settings.chainId) ? "BNB Chain" : "Starknet"}. Private payment recipients stay hidden.
           </p>
         </div>
         {s.history && (

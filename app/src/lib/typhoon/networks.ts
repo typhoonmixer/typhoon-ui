@@ -8,6 +8,8 @@
 // After `npm run e2e -- --fresh-deployment` every address below changes: copy the new ones.
 
 import { MAINNET, VESU_MARKETS, protocolsFor, type Protocol } from "./core/index.ts"
+import { BNB_TESTNET } from "../network-choice.ts"
+import bnbDeployment from "../bnb-testnet.json" with { type: "json" }
 
 export interface KnownToken {
   symbol: string
@@ -191,9 +193,15 @@ const isE2e = (chainId: string, registry: string): boolean => {
   }
 }
 
+/** BNB Chain testnet's one token in Typhoon's Veil pool (EVM-next/deployments/bnb/deployment.json). */
+export const BNB_TOKENS: readonly KnownToken[] = [
+  { symbol: "WBNB", name: "Wrapped BNB (test)", address: BigInt(bnbDeployment.token1), decimals: 18 },
+]
+
 /** Tokens the page can offer by name on this network. Empty: the owner pastes an address. */
 export function knownTokens(chainId: string, registry: string): readonly KnownToken[] {
   if (chainId === "SN_MAIN") return MAINNET_TOKENS
+  if (chainId === BNB_TESTNET) return BNB_TOKENS
   return isE2e(chainId, registry) ? SEPOLIA_TOKENS : []
 }
 
@@ -266,7 +274,7 @@ export function networkProtocols(
 export function tokenSymbol(address: string): string | undefined {
   try {
     const a = BigInt(address.trim())
-    return [...SEPOLIA_TOKENS, ...MAINNET_TOKENS].find((t) => t.address === a)?.symbol
+    return [...SEPOLIA_TOKENS, ...MAINNET_TOKENS, ...BNB_TOKENS].find((t) => t.address === a)?.symbol
   } catch {
     return undefined
   }

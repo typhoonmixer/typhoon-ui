@@ -236,7 +236,7 @@ export class Laso {
     }
     /** A signed-in request to a free route; signs in again once if the token was refused. */
     async call(method, path, { query, body, idempotencyKey } = {}) {
-        checkRoute(this.service, path, { body, query });
+        checkRoute(this.service, path, { body, query, wallet: this.address });
         for (let attempt = 0;; attempt++) {
             const headers = { accept: "application/json", authorization: `Bearer ${await this.token(attempt > 0)}` };
             if (body !== undefined)
