@@ -71,12 +71,47 @@ import {
   sealContacts,
   sealName,
   sealPolicy,
+  rsOf,
+  seedFromRS,
   seedOf,
   setupFile,
   viewingCommitment,
   viewingKeyOf,
 } from "./chain"
 import { PoolReader, httpRpc, spendableBalance } from "./veil/index.js"
+import { readSeed, seedStorageKey, writeSeed } from "../saved-seed"
+
+// The connect signature is kept in this browser per wallet, chain and registry, exactly as on
+// Starknet (saved-seed.ts): a reload re-derives every key without signing again.
+function savedSeed(wallet: string): KeySeed | undefined {
+  try {
+    return readSeed(localStorage, BNB_TESTNET, REGISTRY, BigInt(wallet))
+  } catch {
+    return undefined
+  }
+}
+function saveSeed(wallet: string, seed: KeySeed): void {
+  try {
+    writeSeed(localStorage, BNB_TESTNET, REGISTRY, BigInt(wallet), seed)
+  } catch {
+    // Blocked storage: the signature is asked again after a reload.
+  }
+}
+function forgetSeed(wallet: string): void {
+  try {
+    localStorage.removeItem(seedStorageKey(BNB_TESTNET, BigInt(wallet)))
+  } catch {
+    // Ignore.
+  }
+}
+/** Opens the agents from the signature saved for this wallet; false when there is none. */
+function openSavedSeed(wallet: string): boolean {
+  const saved = savedSeed(wallet)
+  if (!saved) return false
+  extra.seedHex = seedFromRS(saved)
+  session.seed = saved
+  return true
+}
 
 type Provider = Eip1193Provider & {
   on?: (event: string, handler: (...args: unknown[]) => void) => void
@@ -390,14 +425,19 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  /** The one signature every key comes from (asked once per tab, when connecting). */
+  /** The one signature every key comes from: asked once, then kept in this browser for the wallet. */
   async function openAgents(): Promise<boolean> {
     const s = await signer()
     const owner = getAddress(await s.getAddress())
+    if (openSavedSeed(owner)) {
+      force()
+      return true
+    }
     const keys = keysTypedData(owner)
-    const first = await s.signTypedData(keys.domain, keys.types, keys.message)
-    extra.seedHex = seedOf(first)
-    session.seed = { r: 1n, s: 1n } as unknown as KeySeed
+    const rs = rsOf(await s.signTypedData(keys.domain, keys.types, keys.message))
+    extra.seedHex = seedFromRS(rs)
+    session.seed = rs
+    saveSeed(owner, rs)
     force()
     return true
   }
@@ -442,6 +482,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         if (!accounts.some((a) => getAddress(a) === getAddress(last))) return
         extra.wallet = getAddress(last)
         session.owner = BigInt(extra.wallet)
+        openSavedSeed(extra.wallet)
         if (chain !== 97n) setWrongChain(true)
         else await load()
       } catch {
@@ -475,7 +516,9 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     })
   }
 
+  /** Disconnects for good: forgets the wallet and the signature this browser saved for it. */
   async function disconnectWallet(): Promise<void> {
+    if (extra.wallet) forgetSeed(extra.wallet)
     localStorage.removeItem(LAST_WALLET)
     session = { draft: freshDraft() }
     extra = {}
@@ -541,8 +584,17 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       const wallet = getAddress(await s.getAddress())
       step({ step: "wallet-keys" })
       const keys = keysTypedData(wallet)
-      if (seedOf(await s.signTypedData(keys.domain, keys.types, keys.message)) !== extra.seedHex)
+      if (seedOf(await s.signTypedData(keys.domain, keys.types, keys.message)) !== extra.seedHex) {
+        // A signature saved in this browser that the wallet doesn't give again is dropped (as on Starknet).
+        const saved = savedSeed(wallet)
+        if (saved && seedFromRS(saved) === extra.seedHex) {
+          forgetSeed(wallet)
+          extra.seedHex = undefined
+          session.seed = undefined
+          throw new Error("The signature saved in this browser didn’t match your wallet’s, so it was cleared. Nothing was created. Try again.")
+        }
         throw new Error("Your wallet signs differently each time, so it can’t hold an agent’s keys. Use another wallet.")
+      }
       const seed = extra.seedHex!
       const ownerKey = mode === "private" ? ownerWalletOf(seed) : undefined
       const owner = ownerKey?.address ?? wallet

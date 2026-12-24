@@ -159,11 +159,18 @@ export function keysTypedData(owner: string) {
   }
 }
 
-/** The seed every key is derived from: keccak256(r ‖ s) of the connect signature, as Starknet's seed is its (r, s) (tab memory only). */
-export function seedOf(signature: string): string {
+/** The connect signature's (r, s), as Starknet keeps its own (saved-seed.ts). */
+export function rsOf(signature: string): { r: bigint; s: bigint } {
   const sig = Signature.from(signature)
-  return keccak256(concat([sig.r, sig.s]))
+  return { r: BigInt(sig.r), s: BigInt(sig.s) }
 }
+
+/** The seed every key is derived from: keccak256(r ‖ s) of the connect signature. */
+export function seedFromRS(rs: { r: bigint; s: bigint }): string {
+  return keccak256(concat([toBeHex(rs.r, 32), toBeHex(rs.s, 32)]))
+}
+
+export const seedOf = (signature: string): string => seedFromRS(rsOf(signature))
 
 const derive = (seed: string, tag: string, n: bigint = 0n) =>
   keccak256(concat([seed, word(BigInt(hexlify(toUtf8Bytes(tag)))), word(n)]))
