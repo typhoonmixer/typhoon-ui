@@ -6,23 +6,31 @@
 //              signature) goes on the pool, so the owner can hold private notes
 //   deposit    the pool pulls WBNB from the owner's wallet into a note only the owner can spend
 //              (public: the wallet and the amount, as any deposit)
-//   transfer   the owner's note is spent into a note for the agent's vault (private: recipient
-//              and amount are hidden)
+//   transfer   the owner's note is spent into a note for the agent's vault (private: the sender and
+//              the amount are hidden; the first one opens a channel, which publishes the vault)
+//
+// Right after the owner's deposit, that first transfer would show whose agent it is. So the first
+// funding of an agent stops at the deposit: the WBNB waits in the owner's own private balance
+// (../held-deposit.ts), and the owner sends it whenever they like. Later fundings do both at once:
+// an open channel publishes nobody.
 //
 // Each derive: the owner's wallet signs Veil's authorization (personal_sign), the browser proves it
 // in the prover window (prove.html: the wasm prover needs a cross-origin isolated page), and
 // Typhoon's paymaster settles the finished proof, so no settlement transaction comes from the
 // owner's wallet. The private inputs (the viewing key, the hints) never leave the browser: the
 // prover reads only public chain state, and nothing here calls the derive on the RPC node.
-import { Contract, JsonRpcProvider, type JsonRpcSigner, getAddress } from "ethers"
+import { Contract, JsonRpcProvider, type JsonRpcSigner, formatUnits, getAddress } from "ethers"
 
 import deployment from "../../bnb-testnet.json" with { type: "json" }
 import type { FundStep } from "../fund"
-import { BNB_PAYMASTER, CHAIN_ID, POOL, RPC_URL, TOKEN_ABI, TYPHOON_PROGRAM, WBNB, ownerVeilKeyOf } from "./chain"
+import type { HeldStore } from "../held-deposit"
+import { BNB_PAYMASTER, CHAIN_ID, POOL, RPC_URL, TOKEN_ABI, TYPHOON_PROGRAM, WBNB, ownerVeilKeyOf } from "./chain.ts"
 import {
   type Eip1193,
   type OwnerDerive,
   PoolReader,
+  channelKey,
+  channelMarker,
   eip1193Signer,
   httpRpc,
   prepareDerive,
@@ -133,6 +141,10 @@ export interface FundFromWallet {
   root: string
   vault: string
   amount: bigint
+  /** Remembers what is private for this agent and not sent yet. */
+  held: HeldStore
+  /** What the owner's private balance holds for their other agents: never sent to this one. */
+  reserved: bigint
   prover: ProverWindow
   onStep: (s: FundStep) => void
   stillSelected: () => boolean
@@ -142,8 +154,20 @@ const provider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMa
 // Gas the wallet keeps when part of the amount is wrapped from BNB.
 export const GAS_RESERVE = 5_000_000_000_000_000n // 0.005 BNB
 
-/** Moves `amount` WBNB from the owner's wallet to the agent's private balance; the transfer's hash. */
-export async function fundFromWallet(p: FundFromWallet): Promise<string> {
+/** Whether this wallet has sent to the agent privately before. The first private transfer opens a
+ *  channel, which publishes the agent's vault (never the sender); later ones publish nobody. */
+async function channelOpen(reader: PoolReader, owner: bigint, k: bigint, vault: bigint): Promise<boolean> {
+  const vaultKey = await reader.viewingPublicKey(vault)
+  const [open] = await reader.channelMarkers([channelMarker(owner, vault, channelKey(owner, k, vault, vaultKey), vaultKey)])
+  return open
+}
+
+/**
+ * Brings `amount` WBNB from the owner's wallet to the agent's private balance. `sent` is what reached
+ * the agent: 0 the first time, when the amount is only deposited and waits in the owner's own private
+ * balance (`held`) until this is called again.
+ */
+export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string; sent: bigint }> {
   const rpc = httpRpc(RPC_URL)
   const owner = getAddress(p.owner)
   const vault = getAddress(p.vault)
@@ -153,8 +177,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
   }
   p.onStep({ step: "preparing" })
   p.prover.warm(proveChain(vault))
-  const reader = await PoolReader.at(rpc, POOL)
-  const key = await reader.viewingPublicKey(BigInt(owner))
+  const key = await (await PoolReader.at(rpc, POOL)).viewingPublicKey(BigInt(owner))
   if (key !== 0n && key !== publicViewingKey(k))
     throw new BnbFundError(
       "This wallet already uses another private key on Veil, so Typhoon can’t use its private balance. Add funds from another wallet."
@@ -167,10 +190,26 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
     check()
   }
 
-  // What is already private from an earlier attempt that stopped before the transfer isn't deposited again.
-  const held = await spendableBalance(await PoolReader.at(rpc, POOL), BigInt(owner), k, BigInt(WBNB))
-  const need = p.amount > held ? p.amount - held : 0n
+  // What is already private is used before the wallet is asked for more: this agent's deposit, or what
+  // the owner kept. What waits for their other agents stays theirs.
+  const waiting = p.held.read()
+  if (waiting) await caughtUp(waiting.block)
+  const reader = await PoolReader.at(rpc, POOL)
+  const balance = await spendableBalance(reader, BigInt(owner), k, BigInt(WBNB))
+  const spare = balance > p.reserved ? balance - p.reserved : 0n
+  const need = p.amount > spare ? p.amount - spare : 0n
+  if (waiting && need > 0n) {
+    // It was sent from another browser, or a transfer landed after its result couldn't be read.
+    p.held.write(spare > 0n ? { ...waiting, amount: spare } : undefined)
+    throw new BnbFundError(
+      spare > 0n
+        ? `Only ${formatUnits(spare, 18)} WBNB of this deposit is still in your private balance. Enter that amount or less.`
+        : "This deposit already left your private balance. Check the agent’s balance before adding more."
+    )
+  }
   if (need > 0n) {
+    // One that can't be read counts as closed: then the two are never made together.
+    const open = await channelOpen(reader, BigInt(owner), k, BigInt(vault)).catch(() => false)
     const token = new Contract(WBNB, TOKEN_ABI, p.signer)
     const wrapped = BigInt(await token.balanceOf(owner))
     if (wrapped < need) {
@@ -185,12 +224,17 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
       await mined(await token.approve(POOL, need))
       check()
     }
-    await settle(p, rpc, {
+    const deposit = await settle(p, rpc, {
       name: "deposit",
       params: { owner: BigInt(owner), pvk: k, token: BigInt(WBNB), amount: need, noteSalt: randomNoteSalt(), subchannelSalt: randomFelt() },
     })
+    p.held.write({ amount: p.amount, decimals: 18, block: deposit.block })
     check()
-  }
+    if (!open) {
+      p.onStep({ step: "done", hash: deposit.hash })
+      return { hash: deposit.hash, sent: 0n }
+    }
+  } else if (!waiting) p.held.write({ amount: p.amount, decimals: 18, block: Number(reader.block) })
 
   const transfer: OwnerDerive = {
     name: "private_transfer",
@@ -209,9 +253,9 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
   }
   let hash: string
   try {
-    hash = await settle(p, rpc, transfer)
+    hash = (await settle(p, rpc, transfer)).hash
   } catch (e) {
-    // The WBNB is in the owner's own private balance: adding funds again sends it, without a new deposit.
+    // The WBNB is in the owner's own private balance, and the page offers to send it.
     if (e instanceof BnbFundError && /changed|Stopped/.test(e.message)) throw e
     const code = (e as { code?: unknown; info?: { error?: { code?: unknown } } })?.code
     const cancelled = code === 4001 || code === "ACTION_REJECTED" || (e as { info?: { error?: { code?: unknown } } })?.info?.error?.code === 4001
@@ -220,10 +264,12 @@ export async function fundFromWallet(p: FundFromWallet): Promise<string> {
       : e instanceof BnbFundError
         ? e.message
         : "The private transfer didn’t go through."
-    throw new BnbFundError(`${reason} Your WBNB is safe in your own private balance: add funds again to send it to the agent.`)
+    throw new BnbFundError(`${reason} Your WBNB is safe in your own private balance: send it whenever you’re ready.`)
   }
+  // What a smaller transfer left stays in the owner's private balance, used first next time.
+  p.held.write(undefined)
   p.onStep({ step: "done", hash })
-  return hash
+  return { hash, sent: p.amount }
 }
 
 async function mined(tx: { hash: string }): Promise<void> {
@@ -271,8 +317,8 @@ async function proofBlock(block: bigint, ms: number): Promise<bigint> {
   return head - 2n > block ? head - 2n : block
 }
 
-/** Signs, proves and settles one of the owner's derives; the settlement's transaction hash. */
-async function settle(p: FundFromWallet, rpc: ReturnType<typeof httpRpc>, d: OwnerDerive): Promise<string> {
+/** Signs, proves and settles one of the owner's derives, in a transaction of its own. */
+async function settle(p: FundFromWallet, rpc: ReturnType<typeof httpRpc>, d: OwnerDerive): Promise<{ hash: string; block: number }> {
   p.onStep({ step: "wallet-sign" })
   const start = Date.now()
   const prepared = await prepareDerive({ ...d, rpc, pool: POOL, chainId: CHAIN_ID, signer: eip1193Signer(p.raw, p.owner) })
@@ -290,7 +336,7 @@ async function settle(p: FundFromWallet, rpc: ReturnType<typeof httpRpc>, d: Own
   const receipt = await provider.waitForTransaction(hash, 1, 180_000)
   if (!receipt || receipt.status !== 1) throw new BnbFundError("The network didn’t accept the private transaction. Try again.")
   await caughtUp(receipt.blockNumber)
-  return hash
+  return { hash, block: receipt.blockNumber }
 }
 
 async function relay(statement: Record<string, unknown>, action: string): Promise<string> {

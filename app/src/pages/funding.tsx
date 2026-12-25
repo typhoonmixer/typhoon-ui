@@ -24,7 +24,7 @@ import { type FundingMethod, fundingHash, parseFundingMethod } from "@/lib/route
 import { type FundStep } from "@/lib/typhoon/fund"
 import { parseUnits } from "@/lib/units"
 import { formatAmount, hex } from "@/lib/typhoon/format"
-import { knownTokens } from "@/lib/typhoon/networks"
+import { type KnownToken, knownTokens } from "@/lib/typhoon/networks"
 import { isBnb } from "@/lib/network-choice"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
@@ -33,14 +33,16 @@ import { type Phases, ProgressSteps } from "@/components/typhoon/progress-steps"
 
 /*
  * Only registered agents receive funds. On both networks the owner's wallet deposits into its own
- * private balance, then sends the amount privately to the agent: in one STRK20 transaction on
- * Starknet, and on BNB as a Veil deposit and private transfer the browser proves (bnb/fund.ts).
+ * private balance, then sends the amount privately to the agent. The first time for an agent these are
+ * two steps, the second taken whenever the owner likes, because together they would show whose agent it
+ * is. On Starknet the wallet does both (lib/typhoon/fund.ts); on BNB they are a Veil deposit and private
+ * transfer the browser proves (bnb/fund.ts).
  */
 
 const DEPOSIT_PHASES: Phases = [
-  ["Check registration", ["preparing"]],
-  ["Approve in wallet", ["wallet-send"]],
-  ["Confirm settlement", ["finishing", "done"]],
+  ["Get ready", ["preparing", "settling-in"]],
+  ["Approve in wallet", ["wallet-send", "wallet-sign"]],
+  ["Confirm", ["sending", "finishing", "done"]],
 ]
 
 const BNB_DEPOSIT_PHASES: Phases = [
@@ -59,7 +61,7 @@ function depositText(s: FundStep, agent: string, bnb = false): string {
       case "wallet-sign":
         return "Sign in your wallet to keep it private…"
       case "proving":
-        return `Making it private for ${agent}. Keep the small Typhoon window open (usually under a minute)…`
+        return "Making it private. Keep the small Typhoon window open (usually under a minute)…"
       case "finishing":
         return "Confirming on BNB Chain…"
     }
@@ -69,15 +71,17 @@ function depositText(s: FundStep, agent: string, bnb = false): string {
     case "wallet-keys":
       return "Confirm in your wallet that it’s you…"
     case "wallet-send":
-      return "Approve the STRK20 deposit and private transfer in your wallet…"
+      return s.alone
+        ? "Approve the deposit into your own private balance in your wallet…"
+        : "Approve the STRK20 deposit and private transfer in your wallet…"
     case "wallet-fee":
       return `Approve the ${s.amount} fee in your wallet…`
     case "sending":
-      return "Sending your tokens…"
+      return "Confirming your deposit…"
     case "settling-in":
       return "Almost ready, a few seconds…"
     case "wallet-sign":
-      return "Approve in your wallet to keep it private…"
+      return `Approve the private transfer to ${agent} in your wallet…`
     case "proving":
       return `Making the funds private for ${agent} (about a minute)…`
     case "finishing":
@@ -218,15 +222,18 @@ function FlowArrow() {
 function DepositPanel({ busy }: { busy: boolean }) {
   const t = useTyphoon()
   const tokens = knownTokens(t.settings.chainId, t.settings.registry).filter((k) => k.kind !== "receipt")
-  const [symbol, setSymbol] = React.useState(tokens[0]?.symbol ?? "")
-  const [amount, setAmount] = React.useState("")
+  /** What an earlier deposit left in the owner's private balance for this agent: it's sent next. */
+  const waitingOf = (k: KnownToken | undefined) => k && t.heldDeposit?.(k.address)
+  const [symbol, setSymbol] = React.useState(() => (tokens.find((k) => waitingOf(k)) ?? tokens[0])?.symbol ?? "")
   const token = tokens.find((k) => k.symbol === symbol)
+  const waiting = waitingOf(token)
+  const [amount, setAmount] = React.useState(waiting ?? "")
   // Only this agent's funding shows here; one running for another agent still blocks a second one.
   const funding = t.funding?.vault === t.session.vault ? t.funding : undefined
   const balanceKey = `${t.settings.chainId}:${t.session.owner}:${symbol}:${funding?.state ?? "idle"}`
   const [balance, setBalance] = React.useState<{ key: string; value?: string }>()
   const current = balance?.key === balanceKey ? balance : undefined
-  const have = current?.value
+  const have = waiting ?? current?.value
   const read = React.useRef(t)
   React.useEffect(() => {
     read.current = t
@@ -265,6 +272,7 @@ function DepositPanel({ busy }: { busy: boolean }) {
   }
   const running = funding?.state === "running"
   const bnb = isBnb(t.settings.chainId)
+  const name = t.vaultLabel
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
       <div className="flex flex-col">
@@ -281,7 +289,8 @@ function DepositPanel({ busy }: { busy: boolean }) {
             {have !== undefined && (
               <span className="flex items-center gap-1.5">
                 <span>
-                  In your wallet: <span className="font-medium text-foreground">{formatAmount(have)}</span>
+                  {waiting ? "In your private balance" : "In your wallet"}:{" "}
+                  <span className="font-medium text-foreground">{formatAmount(have)}</span>
                 </span>
                 <Button
                   type="button"
@@ -310,7 +319,15 @@ function DepositPanel({ busy }: { busy: boolean }) {
               aria-describedby="fund-amount-hint"
               onChange={(e) => setAmount(e.target.value)}
             />
-            <Select value={symbol} onValueChange={setSymbol} disabled={busy}>
+            <Select
+              value={symbol}
+              onValueChange={(next) => {
+                setSymbol(next)
+                const held = waitingOf(tokens.find((k) => k.symbol === next))
+                if (held) setAmount(held)
+              }}
+              disabled={busy}
+            >
               <SelectTrigger
                 aria-label="Token"
                 className="h-10 w-auto shrink-0 gap-2 rounded-full bg-card px-3.5 font-semibold shadow-xs dark:bg-white/[0.04]"
@@ -348,13 +365,30 @@ function DepositPanel({ busy }: { busy: boolean }) {
             ? "Adding funds…"
             : empty
               ? "Enter an amount"
-              : `Add ${amount.trim()} ${symbol}`}
+              : waiting
+                ? `Send ${amount.trim()} ${symbol} to ${name}`
+                : `Add ${amount.trim()} ${symbol}`}
         </Button>
+        {waiting && token && (
+          <Button
+            variant="ghost"
+            className="w-full text-muted-foreground"
+            disabled={busy}
+            onClick={() => {
+              t.keepDeposit?.(token.address)
+              setAmount("")
+            }}
+          >
+            {bnb ? "Keep it for another agent" : "Keep it in my wallet’s private balance"}
+          </Button>
+        )}
         <p className="flex items-start justify-center gap-2 text-center text-[0.8125rem] text-muted-foreground">
           <WalletIcon className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
-          {bnb
-            ? "Your wallet deposits into its own private balance on Veil, then the same amount goes privately to the agent. Your wallet and the deposit amount are public; where it goes isn’t. Typhoon pays the network fee for the private steps."
-            : "Your wallet deposits into STRK20 and sends the same amount privately to the agent in one transaction. The deposit amount and your wallet are public. Review any wallet fees before approving."}
+          {waiting
+            ? `Your deposit is in your own private balance. Send it now, or come back later: the more time passes, the harder it is to connect your wallet with ${name}.`
+            : bnb
+              ? `Your WBNB goes into your own private balance, then privately to ${name}. The first time, you send it as a second step, so nothing connects your wallet with ${name}. Your wallet and the deposit amount are public. Typhoon pays the network fee for the private steps.`
+              : `Your tokens go into your wallet’s own private balance, then privately to ${name}. The first time, you approve the two separately, so nothing connects your wallet with ${name}. Your wallet and the deposit amount are public. Check your wallet’s fees before approving.`}
         </p>
       </div>
       {funding && (
@@ -463,14 +497,15 @@ function PrivatePanel() {
 }
 
 const DEPOSIT_NEXT: [string, string][] = [
-  ["You approve in your wallet", "Review the deposit and private transfer together."],
-  ["Your funds are made private", "STRK20 settles both actions together."],
+  ["You approve in your wallet", "Your tokens go into your wallet’s own private balance."],
+  ["They go to the agent privately", "The first time, that’s a second approval, now or later, so nothing connects your wallet with the agent."],
   ["Ready to spend", "Only within the guardrails you set."],
 ]
 
 const BNB_DEPOSIT_NEXT: [string, string][] = [
   ["You approve in your wallet", "The WBNB, then a signature for each private step."],
-  ["Your funds are made private", "Your browser makes the proof in a small window; Typhoon settles it."],
+  ["Your funds are made private", "Your browser makes the proof in a small window, and they wait in your own private balance."],
+  ["They go to the agent privately", "The first time, you send them as a second step, now or later, so nothing connects your wallet with the agent."],
   ["Ready to spend", "Only within the guardrails you set."],
 ]
 
@@ -535,7 +570,7 @@ function Funding() {
           value="deposit"
           className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-4 focus-visible:ring-offset-background"
         >
-          <DepositPanel busy={busy} />
+          <DepositPanel key={String(t.session.vault)} busy={busy} />
         </TabsPrimitive.Content>
         <TabsPrimitive.Content
           value="private"

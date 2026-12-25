@@ -27,7 +27,6 @@ export const SCAN = "https://testnet.bscscan.com"
 export const REGISTRY = getAddress(deployment.registryTyphoon)
 export const POOL = getAddress(deployment.pool)
 export const WBNB = getAddress(deployment.token1)
-export const DEPLOY_BLOCK = deployment.deploy_block
 export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/skills/typhoon-agentic-wallet-evm"
 
 export const REGISTRY_ABI = [
@@ -41,7 +40,9 @@ export const REGISTRY_ABI = [
   "function replacePolicy(address vault,bytes32 commitment,bytes encrypted)",
   "function replacePolicySigned(address vault,bytes32 commitment,bytes encrypted,bytes32[] contacts,bytes signature)",
   "event VaultCreated(address indexed vault,address indexed owner,address indexed agent)",
-  "event Settled(address indexed vault,uint256 sequence)",
+  "function record(uint256 slot) view returns(uint256 salt,uint256[11] counters)",
+  "function written(uint256[] slots) view returns(bool[])",
+  "event Settled(uint256 indexed slot)",
 ]
 export const VAULT_ABI = [
   "function owner() view returns(address)",
@@ -53,7 +54,6 @@ export const VAULT_ABI = [
   "function policyHash() view returns(bytes32)",
   "function viewingCommitment() view returns(bytes32)",
   "function getName() view returns(bytes32[8])",
-  "function spendState() view returns(uint256,uint256[11])",
   "function setPaused(bool)",
   "function rotateAgent(address)",
   "function setName(bytes32[8])",
@@ -140,6 +140,8 @@ const abi = AbiCoder.defaultAbiCoder()
 const word = (n: bigint | number | string) => toBeHex(BigInt(n), 32)
 const TYPHOON = 0x545950484f4f4en // 'TYPHOON'
 const MASK_248 = (1n << 248n) - 1n
+const MASK_250 = (1n << 250n) - 1n
+const tag = (text: string) => BigInt(hexlify(toUtf8Bytes(text)))
 
 // ---- Keys from the owner's one connect signature (the Starknet app's `signVaultKeySeed`) ----
 
@@ -279,17 +281,45 @@ export async function openPolicy(k: bigint, commitment: string, encrypted: strin
   return envelope.slice(1)
 }
 
-// ---- The spend record (Guardrails.sol `mask`) ----
+// ---- The spend record (Guardrails.sol `slotOf`, `seal`, `mask`) ----
+//
+// As on Starknet, each payment writes one encrypted record in a slot of its own. Nothing on-chain
+// ties a slot to its agent: this tab computes the slots from the viewing key.
 
-/** The vault's spend record in the clear: [last block, count, four (token, spent) pairs, other spend]. */
-export function openSpendState(k: bigint, vault: string, salt: bigint, counters: bigint[]): bigint[] {
-  if (salt === 0n) return Array(11).fill(0n)
-  return counters.map((c, i) => {
-    const mask =
-      BigInt(keccak256(abi.encode(["uint256", "uint256", "address", "uint256", "uint256", "uint256"], [TYPHOON, CHAIN_ID, vault, k, salt, i]))) &
-      MASK_248
-    return c ^ mask
-  })
+const hash248 = (...words: bigint[]) => BigInt(keccak256(concat(words.map(word)))) & MASK_248
+
+/** The key Veil's pool hands the registry for this vault: as secret as the viewing key it hashes. */
+export const identityKeyOf = (k: bigint, vault: string): bigint =>
+  BigInt(keccak256(concat([tag("VEIL_IDENTITY_KEY"), BigInt(vault), k, BigInt(REGISTRY)].map(word)))) & MASK_250
+
+/** The slot of the agent's payment `index` (0 the first). */
+export const slotOf = (identityKey: bigint, index: bigint): bigint => hash248(tag("TY_SLOT"), CHAIN_ID, identityKey, index)
+
+/** Payment `index`'s record in the clear: [proving block, count, four (token, spent) pairs, other spend]. */
+export function openRecord(identityKey: bigint, index: bigint, salt: bigint, counters: bigint[]): bigint[] {
+  const used = counters.map((c, i) => c ^ hash248(tag("TY_MASK"), CHAIN_ID, identityKey, index, salt, BigInt(i)))
+  if (salt === 0n || hash248(tag("TY_SEAL"), CHAIN_ID, identityKey, index, ...used) !== salt) throw new Error("TY_RECORD")
+  return used
+}
+
+/**
+ * How many payments the agent made. Slots are written in order, so probe further and further, then
+ * narrow. `written(indices)` says which are taken.
+ */
+export async function paymentCount(written: (indices: bigint[]) => Promise<boolean[]>): Promise<bigint> {
+  let low = 0n
+  let high = 1n << 32n
+  let probe = Array.from({ length: 33 }, (_, i) => (1n << BigInt(i)) - 1n)
+  for (;;) {
+    const taken = await written(probe)
+    const free = taken.indexOf(false)
+    if (free !== 0) low = probe[(free < 0 ? probe.length : free) - 1] + 1n
+    if (free >= 0) high = probe[free]
+    if (low >= high) return low
+    const step = (high - low + 31n) / 32n
+    probe = []
+    for (let i = low; i < high; i += step) probe.push(i)
+  }
 }
 
 // ---- The agent's name and avatar (vault `setName`, bytes32[8]) and the recipients' names ----

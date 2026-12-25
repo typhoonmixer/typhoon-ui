@@ -170,7 +170,7 @@ export async function checkProductPage(link, { fetch: send = publicFetch, timeou
             throw broken(link, "redirects to the shop's home page: the product is not there any more");
     }
     if (response.status === 401 || response.status === 403 || response.status === 429)
-        throw broken(link, `could not be opened: the shop refused the check (HTTP ${response.status}). Use the address your own browser shows on the product's page`);
+        throw broken(link, `could not be opened: the shop refused the check (HTTP ${response.status}). For a bill or an invoice behind a sign-in, pass the merchant's public page instead (its pricing page) and say which invoice in --cart; reloadable fund also works without --link. Otherwise use the address your own browser shows on the product's page`);
     if (response.status >= 400)
         throw broken(link, `leads to an error page (HTTP ${response.status}): the page does not exist`);
     const type = response.headers.get("content-type") ?? "";

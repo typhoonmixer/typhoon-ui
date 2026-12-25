@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { AbiCoder, Wallet, ZeroAddress, keccak256, toBeHex } from "ethers"
+import { Wallet, ZeroAddress, keccak256, toBeHex } from "ethers"
 
 import {
   CHAIN_ID,
@@ -8,6 +8,7 @@ import {
   WBNB,
   agentWalletOf,
   discoverVaults,
+  identityKeyOf,
   keysTypedData,
   linkedSeed,
   ownerWalletOf,
@@ -15,18 +16,22 @@ import {
   openContacts,
   openName,
   openPolicy,
-  openSpendState,
+  openRecord,
+  paymentCount,
   sealContacts,
   sealName,
   sealPolicy,
   seedOf,
   setupFile,
+  slotOf,
   viewingCommitment,
   viewingKeyOf,
 } from "../src/lib/typhoon/bnb/chain.ts"
 import { decodeGuardrails, encodeGuardrails } from "../src/lib/typhoon/core/guardrails.ts"
 // The BNB skill's own decoding: what the agent reads must be what the app sealed.
-import { counters, decryptPolicy, limits } from "../../EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs"
+import * as skill from "../../EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs"
+
+const { decryptPolicy, limits } = skill
 
 const owner = new Wallet("0x" + "11".repeat(32))
 const recipient = 0x2222222222222222222222222222222222222222n
@@ -116,22 +121,36 @@ test("the sealed policy opens to the same guardrails in the app and in the BNB s
   await assert.rejects(openPolicy(k + 1n, sealed.commitment, sealed.encrypted))
 })
 
-test("the spend record unmasks the same way in the app and in the BNB skill", async () => {
+test("a payment's slot and record are the same in the app and in the BNB skill, and name no vault", async () => {
   const { k } = await keys()
   const vault = "0x3333333333333333333333333333333333333333"
-  const salt = 77n
+  const id = identityKeyOf(k, vault)
+  assert.equal(id, skill.identityKey(vault, k, REGISTRY))
   const used = [960_000n, 2n, BigInt(WBNB), 3n * 10n ** 15n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]
-  const abi = AbiCoder.defaultAbiCoder()
-  const masked = used.map(
-    (u, i) =>
-      u ^
-      (BigInt(keccak256(abi.encode(["uint256", "uint256", "address", "uint256", "uint256", "uint256"], [0x545950484f4f4en, CHAIN_ID, vault, k, salt, i]))) &
-        ((1n << 248n) - 1n))
-  )
-  assert.deepEqual(openSpendState(k, vault, salt, masked), used)
-  const envelope = [1n, ...encodeGuardrails(policy)]
-  assert.deepEqual(counters([salt, ...masked], CHAIN_ID, BigInt(vault), k, envelope, 960_001n), used)
-  assert.deepEqual(openSpendState(k, vault, 0n, masked), Array(11).fill(0n))
+  // Sealed as Guardrails.sol does: the salt is a keyed hash of the counters, each mask is keyed too.
+  const cut = (1n << 248n) - 1n
+  const word = (text: string) => BigInt("0x" + Buffer.from(text).toString("hex"))
+  const salt = skill.digest(word("TY_SEAL"), CHAIN_ID, id, 1n, ...used) & cut
+  const masked = used.map((u, i) => u ^ (skill.digest(word("TY_MASK"), CHAIN_ID, id, 1n, salt, BigInt(i)) & cut))
+  assert.deepEqual(openRecord(id, 1n, salt, masked), used)
+  assert.deepEqual(skill.openRecord(id, CHAIN_ID, 1n, [salt, ...masked]), used)
+  assert.equal(slotOf(id, 1n), skill.slotOf(id, CHAIN_ID, 1n))
+  assert.notEqual(slotOf(id, 1n), slotOf(id, 2n))
+  assert.notEqual(slotOf(id, 1n), slotOf(identityKeyOf(k + 1n, vault), 1n))
+  // Another agent's key, another payment or a changed counter doesn't open it.
+  assert.throws(() => openRecord(identityKeyOf(k + 1n, vault), 1n, salt, masked), /TY_RECORD/)
+  assert.throws(() => openRecord(id, 2n, salt, masked), /TY_RECORD/)
+  assert.throws(() => openRecord(id, 1n, salt, masked.with(3, masked[3] ^ 1n)), /TY_RECORD/)
+  assert.ok(![salt, slotOf(id, 1n), ...masked].some((x) => x === BigInt(vault)))
+})
+
+test("the app counts an agent's payments in a few reads", async () => {
+  for (const count of [0n, 1n, 2n, 5n, 33n, 1000n, 65_536n]) {
+    let reads = 0
+    const written = async (indices: bigint[]) => (reads++, indices.map((i) => i < count))
+    assert.equal(await paymentCount(written), count)
+    assert.ok(reads <= 5)
+  }
 })
 
 test("agent and recipient names round-trip and stay unreadable without the keys", async () => {

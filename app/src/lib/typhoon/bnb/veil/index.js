@@ -4,7 +4,7 @@
 export { httpRpc } from "./rpc.js"
 export { PoolReader } from "./pool.js"
 export { spendableBalance } from "./discovery.js"
-export { publicViewingKey, viewingKeyScalar } from "./crypto.js"
+export { channelKey, channelMarker, publicViewingKey, viewingKeyScalar } from "./crypto.js"
 export { randomFelt, randomNoteSalt } from "./field.js"
 export { eip1193Signer } from "./authorization.js"
 export { prepareDerive, previewDerive, revertReason } from "./derives.js"

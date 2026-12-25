@@ -540,20 +540,22 @@ target as the depositor of a transaction that creates an open note
 any STRK20 swap. The local prover asks a proof interceptor itself (`TYPHOON_SCREENING_URL`,
 `starknet_checkTransaction`, alongside the proof) and fails closed. On StarkWare's own pools the
 attestation must come from StarkWare's screener, which only the Starknet Foundation's prover
-attaches, reached through Starkscan's STRK20 prover relay. By default the agent and the app send a
-transaction that needs screening, unproven (`{ block_id, transaction }`, the
+attaches, reached through Starkscan's STRK20 prover relay. By default the agent sends every
+transaction but a private transfer to an address already in the pool, and the app every one that
+needs screening, unproven (`{ block_id, transaction }`, the
 `starknet_proveTransaction` params), to Typhoon's paymaster (`POST /prove`, then poll
 `GET /prove/:id`; `skill/.../scripts/paymaster-prover.js`, `app/src/lib/typhoon/paymaster.ts`).
 The paymaster holds the Starkscan API key (`STARKSCAN_API_KEY`, never sent to a client): it
 accepts only the pool's `compile_actions` invocation for a vault of its registry, runs the relay's
 asynchronous job (`POST /v1/{chain}/prove`, then poll, `paymaster/starkscan.mjs`) and hands back
 the proof with its attestation; the agent then settles it through `/settle` as any other.
-Transactions that need no screening are proven locally and never go there. The key's budget is a
+The agent proves only transfers inside the pool locally (`cli.js` `proverFor`); those never go there. The key's budget is a
 few proofs a day, each admitted job costing one, failed ones too, so the paymaster counts its
 submissions per UTC day in a file and refuses past the limit before sending, limits them per vault
 and per client, gives a repeated request its existing job, retries a submission only with its own
 `Idempotency-Key`, and never resubmits on its own. A paymaster without a key answers
-`PROVING_OFF`, and the agent stops before proving (`TY_SCREENING_UNAVAILABLE`). Under `Delegated` (the Shadow Accounts anonymizer's
+`PROVING_OFF`, and the agent stops before anything moves (`TY_SCREENING_UNAVAILABLE`; `STARKSCAN_BUDGET` when
+fewer proofs are left than the command needs). Under `Delegated` (the Shadow Accounts anonymizer's
 policy) the address screened is the one the depositor names, the shadow account the tokens come
 from; the agent gets the attestation the same way as under `Required`, and checks
 this before a shadow call that collects anything. A claim's depositor is the inbound adapter, which the
@@ -704,11 +706,12 @@ for the owner's vault number v ≥ 1, v goes after (r, s) in each hash (forVault
   (RFC-6979 ECDSA accounts do). Some account-abstraction signers do not; the app signs twice
   before creating a vault and refuses if the signatures differ.
 * **Onboarding:** connect → sign, pay Typhoon's fee from the wallet & create vault → the agent registers the vault in STRK20 itself on its
-  first run (agent-signed `SetViewingKey`, proven by its local prover, sent by the paymaster, no
-  further fee: the creation fee covers it; required before anyone can send it a private transfer, since STRK20 refuses unregistered
-  recipients; the owner may still register it, paying Typhoon's fee) → set
-  guardrails → fund (pays Typhoon's fee; adds STRK for the fees when the vault is low) →
-  hand off `agent.env`.
+  first run (agent-signed `SetViewingKey` and the vault's channel to itself, proven and sent through
+  the paymaster, no further fee: the creation fee covers it; required before anyone can send it a
+  private transfer, since STRK20 refuses unregistered recipients; the owner may still register it,
+  paying Typhoon's fee) → set guardrails → fund (the owner's wallet deposits into its own private
+  balance and transfers privately: Funding an agent from the owner's wallet, below) → hand off
+  `agent.env`.
 
 ## Encryption (STRK20-style)
 
@@ -802,9 +805,31 @@ wallet deposits into its **own** private balance, then sends the amount privatel
 A deposit always creates a note owned by the depositor (STRK20 and Veil alike), so this is the only
 way a wallet's public tokens reach a vault without linking the two on-chain.
 
-**Starknet (STRK20).** One wallet transaction, `wallet_strk20InvokeTransaction` with the actions
-`deposit` then `transfer` (`app/src/lib/typhoon/fund.ts` `depositToAgent`): the wallet's STRK20
-keys prove both, and they settle atomically.
+**Starknet (STRK20).** The wallet's STRK20 keys prove both steps, asked for with
+`wallet_strk20InvokeTransaction` (`app/src/lib/typhoon/fund.ts` `depositToAgent`). What each settle
+publishes:
+
+```
+deposit   Deposit(wallet, token, amount)            the wallet and the amount
+transfer  the first to a vault: OpenChannel(vault)  the vault, without a sender or an amount
+          later ones: notes and nullifiers only     nobody
+```
+
+Opening a channel publishes its recipient, so a deposit and the first transfer in one transaction
+would say whose agent it is. The app never asks for the two together until the channel is open:
+
+* **The first funding of an agent** is two requests. The first only deposits, into the wallet's own
+  private balance. The browser remembers it (`typhoon.held.*`, `held-deposit.ts`) and the page offers
+  to send it, whenever the owner likes, from 12 blocks later (a proof reads 10 blocks back). Nothing is
+  deposited twice: the second request transfers what is held, and a request whose result could not be
+  read is looked up before anything new is asked.
+* **Later fundings** are one request with both actions, settled atomically.
+
+`channelOpen` reads whether the channel is open from the pool, with the vault's viewing key, 30 blocks
+back; one that can't be read counts as closed. A wallet that refuses both together (`PRIVACY_LEAK`) is
+asked for the deposit alone. Time stays a hint: in a quiet pool, a channel to a vault opened seconds
+after a deposit is easy to guess, which is why sending is a step the owner takes when they choose. The
+wallet takes its fee from the private balance, once per request.
 
 **BNB Chain testnet (Veil).** No EVM wallet proves Veil derives, so the browser does
 (`app/src/lib/typhoon/bnb/fund.ts`). The owner's Veil viewing key comes from the connect signature,
@@ -827,9 +852,8 @@ to threaded wasm (`EVM-next/prover/wasm`, served at `/app/prover/`). It runs in 
 only cross-origin isolated page (SharedArrayBuffer), opened as a small window and driven over a
 same-origin BroadcastChannel, so the app stays unisolated for wallet pop-ups. The private inputs
 (`k_o`, the hints) stay in the browser: the prover reads only public state (`eth_getProof`), and the
-derive is never sent to a node as an `eth_call`. A transfer that fails after the deposit leaves the
-WBNB in the owner's private balance; the next attempt sends it without depositing again. The
-owner's wallet pays gas only to wrap BNB and approve WBNB.
+derive is never sent to a node as an `eth_call`. The owner's wallet pays gas only to wrap BNB and
+approve WBNB.
 
 What a proof costs the browser, measured on a private transfer (chain reads not included; every
 proof is byte-identical to the native prover's, so the on-chain verifier is the same):
@@ -847,9 +871,22 @@ prover runs the derive locally to learn what it reads, looking past checks that 
 of a value. Outside the program's own contracts, the node is asked only about accounts the derive
 itself reads.
 
-Public: the wallet's deposit (its address and the amount). Hidden: that the transfer went to the
-vault, and its amount. The vault's `shieldSettle` (an agent depositing public funds the vault
-holds) is the old path; the app no longer sends funds to the vault publicly.
+The three settle in transactions of their own, and the first funding of an agent stops at the deposit,
+as on Starknet: with the transfer seconds behind it, the channel it opens to the vault would show whose
+agent it is. The WBNB waits in the owner's private balance (`typhoon.held.*`) until the owner sends it;
+a transfer that fails leaves it there too. Later fundings do both at once. What is already private is
+used before the wallet is asked for a deposit, except what waits for the owner's other agents.
+
+On both networks, public: the wallet's deposit (its address and the amount) and, the first time, that
+someone opened a channel to the vault. Hidden: who that was, and what the vault received. The app never
+sends funds to the vault publicly.
+
+On BNB the agent's setup is two proofs: it registers the vault's viewing key, then shields 1 wei of WBNB
+that the paymaster gives the vault (`shieldSettle`). The change of a payment returns to the vault's own
+channel for the token, and only a deposit of its own opens that channel; private funding never does, and
+without it a payment refuses with `NO_SELF_SUBCHANNEL`. The shield names the vault, as the registration
+does, so it belongs to the setup and never comes right before a payment. Balances in the app are shown
+in whole gwei, which leaves that wei out.
 
 ## What is public
 
@@ -860,7 +897,7 @@ holds) is the old path; the app no longer sends funds to the vault publicly.
 | the account that submitted a vault's creation or owner action: Typhoon's paymaster (`paymaster/`, when the app has `VITE_PAYMASTER_URL`), else the owner's wallet | the vault's balances and history |
 | that guardrails exist, and their size (one felt per listed address, two per named one) | guardrail values, and the names of the wallets on the list |
 | that a STRK20 transaction was Typhoon-guarded (registry invoke event), sent by Typhoon's paymaster; its fee, 9.5 STRK withdrawn from the pool to the treasury | which vault paid them, and the payment's sender and amount (STRK20) |
-| STRK20's own public data (e.g. a new channel's recipient, withdrawals) | records and their linkage |
+| STRK20's own public data: withdrawals, and who a newly opened channel is to (the first payment to someone names them, never who pays: the vault's own channel opens at registration, `docs/VAULT.md`) | records and their linkage |
 | a swap or stake: the protocol, its calldata, the tokens, `amount_in`, `min_out` and what came back (the settle's server actions and the adapter's transfers) | which vault swapped (the output goes into an open note of an unnamed STRK20 account) |
 
 ## Trust and threat model
@@ -901,7 +938,7 @@ holds) is the old path; the app no longer sends funds to the vault publicly.
   included, like a prover. A hosted prover does it itself; the local prover asks
   `TYPHOON_SCREENING_URL`, which `typhoon-agent status` lists in `viewingKeySharedWith` unless it
   runs on the agent's machine; by default the paymaster's `/prove` (`TYPHOON_PAYMASTER_URL`,
-  listed there too) is sent those transactions unproven and has Starkscan's relay prove them, so
+  listed there too) is sent every agent transaction but a transfer inside the pool, unproven, and has Starkscan's relay prove them, so
   the paymaster, Starkscan and the prover see the viewing key.
 * **Paymaster:** sends every transaction and pays its gas and the pool's fee; it sees what the chain shows (and a
   request's network address, kept in memory for rate limits only), nothing beyond. It can refuse to

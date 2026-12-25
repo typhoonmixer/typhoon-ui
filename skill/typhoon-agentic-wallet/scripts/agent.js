@@ -33,7 +33,7 @@
 //     account makes the agent's calls (any app: Typhoon does not check them), and pays what it
 //     holds back into the vault's notes.
 import { hash, num, shortString } from "starknet";
-import { buyParamsCalldata, checkAgentInflow, checkAgentRelease, checkAgentTransaction, encodeGuardedPayment, vaultSlotId, } from "./actions.js";
+import { buyParamsCalldata, checkAgentInflow, checkAgentRelease, checkAgentTransaction, encodeGuardedPayment, opensOwnChannelBesideMore, vaultSlotId, } from "./actions.js";
 import { TyphoonReader, getAgentFee, getPoolPublicKey } from "./chain.js";
 import { EVM_ADDRESS_BOUND, PROVING_BLOCK_LAG } from "./constants.js";
 import { computeIdentityKey, computeNoteId, computeNullifier, derivePublicKey, randomFelt, reservationHash, shadowAccountAddress, stateSlotId, } from "./crypto.js";
@@ -66,12 +66,41 @@ export class StaleInputsError extends Error {
         this.nullifiers = nullifiers;
     }
 }
-/** The `StaleInputsError` in `error` or its causes (the STRK20 SDK may wrap what the signer threw). */
-export function staleInputsFrom(error) {
+/**
+ * The vault has no STRK20 channel of its own yet and this transaction would open it. Opening a channel
+ * publishes its recipient's address, so inside a payment it would say which vault paid. Raised before
+ * proving, so nothing was proven or sent: `withSettledInputs` opens it in a transaction that pays nobody
+ * and builds this one again. A vault `register` turned on has it already.
+ */
+export class OwnChannelMissingError extends Error {
+    constructor() {
+        super("the vault's own private channel is not open yet; opening it together with a payment would show who paid, so nothing was proven or sent");
+        this.name = "OwnChannelMissingError";
+    }
+}
+/**
+ * The transaction that opens the vault's own channel (`openOwnChannel`) was sent, but its result could
+ * not be read. What was asked for was never sent, so the same command can be run again, unlike after a
+ * `TransactionUnconfirmedError` of its own.
+ */
+export class OwnChannelUnconfirmedError extends Error {
+    transactionHash;
+    constructor(error) {
+        super(`what you asked for was not sent. Before it, transaction ${error.transactionHash} was sent to open the vault's own private channel, and its result could not be read yet`, { cause: error });
+        this.transactionHash = error.transactionHash;
+        this.name = "OwnChannelUnconfirmedError";
+    }
+}
+/** The error of class `Kind` in `error` or its causes (the STRK20 SDK may wrap what the signer threw). */
+function causeOf(error, Kind) {
     for (let e = error, depth = 0; e instanceof Error && depth < 8; e = e.cause, depth++)
-        if (e instanceof StaleInputsError)
+        if (e instanceof Kind)
             return e;
     return undefined;
+}
+/** The `StaleInputsError` in `error` or its causes. */
+export function staleInputsFrom(error) {
+    return causeOf(error, StaleInputsError);
 }
 
 export class TyphoonAgent {
@@ -84,6 +113,8 @@ export class TyphoonAgent {
     viewingKey;
     /** How many times a transaction waited for a move its proving block did not see (`withSettledInputs`). */
     staleWaits = 0;
+    /** The transaction that opened the vault's own channel, when one of this agent's had to (`openOwnChannel`). */
+    ownChannelTransaction;
     constructor(cfg) {
         this.cfg = cfg;
         this.vault = big(cfg.vault);
@@ -97,7 +128,11 @@ export class TyphoonAgent {
             pool: cfg.pool,
             chainId: cfg.chainId,
         });
-        this.signer.checkInputs = (actions) => this.assertInputsUnspent(actions);
+        this.signer.checkInputs = async (actions) => {
+            if (opensOwnChannelBesideMore(this.vault, this.registry, actions))
+                throw new OwnChannelMissingError();
+            await this.assertInputsUnspent(actions);
+        };
     }
     /**
      * Refuses, before anything is proven, a transaction whose input notes are already spent at the
@@ -137,8 +172,10 @@ export class TyphoonAgent {
     /**
      * Runs `attempt(deps)`. When its inputs turn out to be spent at the chain's head
      * (`StaleInputsError`) and `deps.rewire()` can wire the STRK20 SDK again, waits until the proving
-     * block sees that move, then runs it again on the new wiring (twice more at most). Without
-     * `deps.rewire`, the error goes to the caller: running the command again then works.
+     * block sees that move, then runs it again on the new wiring (twice more at most). When it would
+     * open the vault's own channel (`OwnChannelMissingError`), opens that first, by itself, and runs it
+     * again the same way. Without `deps.rewire`, the error goes to the caller: running the command
+     * again then works for the first, and `openOwnChannel` for the second.
      */
     async withSettledInputs(deps, attempt) {
         let rewire = deps.rewire;
@@ -148,13 +185,33 @@ export class TyphoonAgent {
             }
             catch (error) {
                 const stale = staleInputsFrom(error);
-                if (!stale || typeof rewire !== "function" || tries >= 2)
-                    throw stale ?? error;
-                await this.waitUntilProvingBlockSees(stale.nullifiers);
-                this.staleWaits++;
+                const channel = stale ? undefined : causeOf(error, OwnChannelMissingError);
+                if (!(stale || channel) || typeof rewire !== "function" || tries >= 2)
+                    throw stale ?? channel ?? error;
+                if (stale) {
+                    await this.waitUntilProvingBlockSees(stale.nullifiers);
+                    this.staleWaits++;
+                }
+                else
+                    ({ transactionHash: this.ownChannelTransaction } = await this.openOwnChannel(deps));
                 deps = await rewire();
                 rewire = deps.rewire ?? rewire;
             }
+        }
+    }
+    /**
+     * Opens the vault's own STRK20 channel in a guarded transaction that pays nobody: only Typhoon's
+     * fee, with the change into the vault's new channel. It counts as one of the agent's transactions.
+     * Only for a vault whose private payments were turned on without it (before `register` opened both).
+     */
+    async openOwnChannel(deps) {
+        try {
+            return await this.withSettledInputs(deps, (d) => this.executeOnce({ kind: "open-channel" }, d));
+        }
+        catch (error) {
+            if (error instanceof TransactionUnconfirmedError)
+                throw new OwnChannelUnconfirmedError(error);
+            throw error;
         }
     }
     /** The proving block STRK20's sequencer will accept: latest - 10. */
@@ -528,7 +585,10 @@ export class TyphoonAgent {
         this.assertAgentMayAct(status);
         const common = { vault: this.vault, viewingKey: this.viewingKey, index: status.agentTransactions, salt: randomFelt() };
         let payment;
-        if (intent.kind === "bridge-out") {
+        if (intent.kind === "open-channel") {
+            payment = { ...common, outflows: [], recipients: [], withdraws: false };
+        }
+        else if (intent.kind === "bridge-out") {
             if (intent.amount <= 0n)
                 throw new Error("amount must be positive");
             if (intent.maxFee >= intent.amount)
@@ -698,6 +758,9 @@ export class TyphoonAgent {
                     t.transfer({ recipient: this.vault, amount: open });
                 })
                     .computeAndInvoke((args) => this.declareInteraction(plan, intent, args));
+            }
+            else if (intent.kind === "open-channel") {
+                builder.setup(this.vault).computeAndInvoke(() => plan.declaration);
             }
             else if (intent.kind === "shadow-fund") {
                 // The amount goes from the vault's notes to the vault's own shadow account; nothing comes back.
@@ -998,7 +1061,8 @@ export class TyphoonAgent {
     }
     /**
      * Turns on the vault's private payments, once: registers the vault's viewing key in the STRK20
-     * pool (SetViewingKey and nothing else), signed with the agent key and proven on this machine.
+     * pool and opens the vault's own channel (where its change goes, so that no payment has to open it:
+     * `OwnChannelMissingError`), signed with the agent key and proven by `deps`' prover.
      * The vault accepts it from its agent (vault.cairo `AgentCall::Register`: only the vault's own key,
      * never while paused, nothing moves, no Typhoon fee); Typhoon's paymaster pays the gas and the
      * pool's fee. Sends nothing when they are already on.
@@ -1007,7 +1071,7 @@ export class TyphoonAgent {
         if (await this.privatePaymentsOn())
             return { alreadyOn: true };
         const builder = deps.privateTransfers
-            .build({ provingBlockId: { block_number: Number(deps.status.provingBlock) } })
+            .build({ autoSetup: true, provingBlockId: { block_number: Number(deps.status.provingBlock) } })
             .register();
         try {
             return { alreadyOn: false, transactionHash: await this.submit(builder, deps.paymaster) };

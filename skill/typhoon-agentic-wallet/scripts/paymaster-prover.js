@@ -1,9 +1,10 @@
-// Proving a screened transaction through Typhoon's paymaster. StarkWare's STRK20 pools accept a
+// Proving through Typhoon's paymaster: every transaction but a private transfer to an address
+// already in the STRK20 pool, which is the only one proven on this machine (local-prover.js).
+// StarkWare's STRK20 pools accept a
 // swap's, stake's or loan's output and a shadow call's payout only with a screening attestation,
 // and only the Starknet Foundation's prover attaches it. The paymaster (TYPHOON_PAYMASTER_URL,
 // POST /prove) proves the transaction there, through Starkscan's STRK20 prover relay, with its own
-// Starkscan key: the agent holds no key and has no budget to count. Everything else is proven on
-// this machine (local-prover.js).
+// Starkscan key: the agent holds no key.
 //
 //   POST {paymaster}/prove     { block_id, transaction } (the starknet_proveTransaction params,
 //                              unchanged) → 202 { id, pollAfterSeconds }

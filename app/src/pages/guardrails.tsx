@@ -481,7 +481,7 @@ function Recipients() {
             <FieldDescription>
               {d.enforceAllowlist
                 ? `If hidden instructions in an email, website or post trick ${t.vaultLabel} into paying someone else (a prompt injection), the payment is refused. Only addresses on this list can receive money.`
-                : `Off: ${t.vaultLabel} can pay any address in STRK20, and withdraw to any public address if withdrawals are on. If hidden instructions in an email or post trick ${t.vaultLabel}, it could pay the attacker, up to your limits. Turn this on to block that.`}
+                : `Off: ${t.vaultLabel} can pay ${bnb ? "anyone set up for private payments" : "any address in STRK20, and withdraw to any public address if withdrawals are on"}. If hidden instructions in an email or post trick ${t.vaultLabel}, it could pay the attacker, up to your limits. Turn this on to block that.`}
             </FieldDescription>
           </FieldContent>
           <Switch
@@ -495,8 +495,8 @@ function Recipients() {
         {d.enforceAllowlist ? (
           <div className="flex flex-col gap-2">
             <p className="text-[0.8125rem] text-muted-foreground">
-              Give a wallet a name and you can tell {t.vaultLabel} to pay it by name: “send 20 USDC to John”.
-              Set a most per payment to cap what one payment to that wallet can be worth, in dollars.
+              Give a wallet a name and you can tell {t.vaultLabel} to pay it by name: “send {bnb ? "0.01 WBNB" : "20 USDC"} to John”.
+              {!bnb && " Set a most per payment to cap what one payment to that wallet can be worth, in dollars."}
             </p>
             {d.recipients.map((r, i) => {
               const invalid = r.trim() !== "" && !/^0x[0-9a-fA-F]{1,64}$/.test(r.trim())

@@ -8,6 +8,7 @@ import { PrivacyPoolABI } from "@starkware-libs/starknet-privacy-sdk/abi"
 import { ContractDiscoveryProvider } from "@starkware-libs/starknet-privacy-sdk/testing"
 import {
   STRK_TOKEN,
+  TransactionUnconfirmedError,
   TyphoonOwnerSigner,
   confirmTransaction,
   getAgentFee,
@@ -15,6 +16,7 @@ import {
   ownerCalls,
   type AgentFee,
 } from "./core/index.ts"
+import { type HeldDeposit, type HeldStore } from "./held-deposit.ts"
 import { PaymasterProofProvider, settle } from "./paymaster.ts"
 import { readProvider } from "./rpc.ts"
 import {
@@ -29,7 +31,8 @@ export type FundStep =
   | { step: "preparing" }
   /** The app asks the wallet for the signature its keys come from (once per tab). */
   | { step: "wallet-keys" }
-  | { step: "wallet-send" }
+  /** `alone`: the deposit without the private transfer, which the owner sends next. */
+  | { step: "wallet-send"; alone?: boolean }
   /** Creating an agent: the wallet pays Typhoon's fee for it (`amount`, in STRK, as shown). */
   | { step: "wallet-fee"; amount: string }
   | { step: "sending" }
@@ -95,43 +98,183 @@ export class RegisterError extends FundError {
   }
 }
 
-/** Only the wallet handles the depositor's privacy keys. Both actions settle atomically. */
-export async function depositToAgent(p: {
+/** What a wallet's STRK20 refusal means: its error code (wallet API), or the words in its message. */
+export type WalletRefusal = "cancelled" | "unregistered" | "short" | "leak" | "unsupported"
+
+export function walletRefusal(e: unknown): WalletRefusal | undefined {
+  const { code, message } = (typeof e === "object" && e !== null ? e : {}) as { code?: unknown; message?: unknown }
+  const text = typeof message === "string" ? message : String(e)
+  if (code === 113 || /USER_REFUSED|reject|cancel|denied|user abort/i.test(text)) return "cancelled"
+  if (code === 118 || /NOT_REGISTERED/i.test(text)) return "unregistered"
+  if (code === 119 || /INSUFFICIENT_PRIVATE_BALANCE/i.test(text)) return "short"
+  if (code === 120 || /PRIVACY_LEAK/i.test(text)) return "leak"
+  if (code === 4200 || code === -32601 || /unsupported|not supported|method not found|not implemented|4200|-32601/i.test(text))
+    return "unsupported"
+  return undefined
+}
+
+/** Blocks after a deposit before a transfer may spend it: a proof reads 10 back; two for slower nodes. */
+const SPENDABLE_AFTER = 12
+/** How far back `channelOpen` looks: past any block the wallet may prove against. */
+const CHANNEL_DEPTH = 30
+
+/**
+ * Whether the wallet `sender` already has its STRK20 channel to the vault (it paid the vault before),
+ * read with the vault's viewing key. Its transfers to the vault then publish no address at all.
+ */
+export async function channelOpen(p: {
+  rpcUrl: string
+  pool: bigint
+  vault: bigint
+  viewingKey: bigint
+  sender: bigint
+}): Promise<boolean> {
+  const block = (await readProvider(p.rpcUrl).getBlockNumber()) - CHANNEL_DEPTH
+  // Asked for a token nobody has, it reads the channels and skips every note in them.
+  const { cursor } = await discovery(p, block).discoverNotes(p.vault, p.viewingKey, { tokens: [1n] })
+  return cursor.incomingChannels.has(p.sender)
+}
+
+export interface DepositParams {
   provider: RpcProvider
   wallet: { request(call: { type: string; params?: unknown }): Promise<unknown> }
   pool: bigint
   vault: bigint
   viewingPublicKey: bigint
   token: bigint
+  /** The token's. */
+  decimals: number
   amount: bigint
+  /** Whether the wallet's channel to the vault is open (`channelOpen`). */
+  channelOpen: () => Promise<boolean>
+  /** What earlier requests deposited for this agent and didn't send yet. */
+  held: HeldStore
   stillSelected: () => boolean
   onStep: (step: FundStep) => void
-}): Promise<string> {
+  /** Poll interval while waiting for blocks, ms. */
+  pollMs?: number
+}
+
+/** `sent`: what reached the agent. 0n when this only deposited (`deposited`): the transfer is next. */
+export interface DepositResult {
+  hash: string
+  deposited: bigint
+  sent: bigint
+}
+
+/**
+ * One wallet request that moves `amount` from the owner's wallet towards the agent's private balance.
+ *
+ * A deposit publishes the wallet's address. The first transfer to an agent opens the wallet's channel
+ * to it, which publishes the agent's. In one transaction the two would say whose agent it is, so the
+ * first time this only deposits, into the wallet's own private balance (`held`); calling it again
+ * sends the transfer, in a transaction that names the agent and nobody else. Once the channel is open
+ * a transfer names no one, and one transaction does both.
+ *
+ * Only the wallet handles the depositor's privacy keys.
+ */
+export async function depositToAgent(p: DepositParams): Promise<DepositResult> {
   if (p.amount <= 0n || p.token <= 0n || p.vault <= 0n || p.pool <= 0n)
     throw new FundError("Invalid deposit details.")
   const key = await getPoolPublicKey(p.provider, p.pool, p.vault)
   if (!key || key !== p.viewingPublicKey)
     throw new FundError("The agent’s STRK20 registration could not be verified. No request was sent.")
+
+  let held = p.held.read()
+  if (held?.pending) {
+    // The last request's result wasn't read. A transfer that did go through is this one: done.
+    const { pending, ...rest } = held
+    p.onStep({ step: "sending" })
+    try {
+      held = await settled(p, rest, pending)
+      if (pending.sent > 0n) return { hash: pending.hash, deposited: pending.deposit, sent: pending.sent }
+    } catch (e) {
+      if (e instanceof TransactionUnconfirmedError)
+        throw new FundError("Your last request isn’t confirmed yet. Wait a minute, then try again.")
+      held = p.held.read()
+    }
+  }
+  const before = held?.amount ?? 0n
+  const need = p.amount > before ? p.amount - before : 0n
+  // A channel that can't be read counts as closed: depositing alone never names the agent.
+  let send = need === 0n || (await p.channelOpen().catch(() => false))
+  if (send && held) await provingBlockAfter(p, held.block + SPENDABLE_AFTER - 10, p.onStep)
   if (!p.stillSelected())
     throw new FundError("The agent, account or network changed. Check your selection.")
+
   const token = h(p.token)
-  const amount = h(p.amount)
-  p.onStep({ step: "wallet-send" })
-  const result = await p.wallet.request({
-    type: "wallet_strk20InvokeTransaction",
-    params: {
-      actions: [
-        { type: "deposit", token, amount },
-        { type: "transfer", token, amount, recipient: h(p.vault) },
-      ],
-    },
-  })
-  const hash = (result as { transaction_hash?: unknown } | null)?.transaction_hash
-  if (typeof hash !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(hash) || !BigInt(hash))
-    throw new FundError("No transaction hash was returned. Check your wallet activity before trying again.")
-  p.onStep({ step: "finishing" })
-  await confirmTransaction(p.provider, hash)
-  return hash
+  const request = async (): Promise<string> => {
+    p.onStep(need > 0n ? { step: "wallet-send", alone: !send } : { step: "wallet-sign" })
+    const result = await p.wallet.request({
+      type: "wallet_strk20InvokeTransaction",
+      params: {
+        actions: [
+          ...(need > 0n ? [{ type: "deposit", token, amount: h(need) }] : []),
+          ...(send ? [{ type: "transfer", token, amount: h(p.amount), recipient: h(p.vault) }] : []),
+        ],
+      },
+    })
+    const hash = (result as { transaction_hash?: unknown } | null)?.transaction_hash
+    if (typeof hash !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(hash) || !BigInt(hash))
+      throw new FundError("No transaction hash was returned. Check your wallet activity before trying again.")
+    return hash
+  }
+  try {
+    const hash = await request().catch((e) => {
+      // The wallet still has to open the channel, so it refuses to do both at once: deposit only.
+      if (!send || need === 0n || walletRefusal(e) !== "leak") throw e
+      send = false
+      return request()
+    })
+    const pending = { hash, deposit: need, sent: send ? p.amount : 0n }
+    if (held || !send) p.held.write({ amount: before, decimals: p.decimals, block: held?.block ?? 0, pending })
+    p.onStep({ step: send ? "finishing" : "sending" })
+    await settled(p, held, pending)
+    return { hash, deposited: need, sent: pending.sent }
+  } catch (e) {
+    throw need === 0n ? transferFailure(e) : e
+  }
+}
+
+/** Waits for a request's result and keeps `held` true to it; a request that failed changes nothing. */
+async function settled(
+  p: DepositParams,
+  before: HeldDeposit | undefined,
+  { hash, deposit, sent }: NonNullable<HeldDeposit["pending"]>
+): Promise<HeldDeposit | undefined> {
+  try {
+    await confirmTransaction(p.provider, hash)
+  } catch (e) {
+    if (!(e instanceof TransactionUnconfirmedError)) p.held.write(before?.amount ? before : undefined)
+    throw e
+  }
+  // Sent: the channel is open now, so what a smaller transfer left stays in the wallet's own balance.
+  const held =
+    sent > 0n
+      ? undefined
+      : { amount: (before?.amount ?? 0n) + deposit, decimals: p.decimals, block: await p.provider.getBlockNumber() }
+  p.held.write(held)
+  return held
+}
+
+/** Why the transfer of a deposit that waits in the wallet's private balance failed. It is still there. */
+function transferFailure(e: unknown): unknown {
+  if (e instanceof FundError || e instanceof TransactionUnconfirmedError) return e
+  const safe = "Your deposit is safe in your own private balance"
+  switch (walletRefusal(e)) {
+    case "cancelled":
+      return new FundError(`You cancelled the private transfer in your wallet. ${safe}: send it whenever you’re ready.`)
+    case "short":
+      return new FundError(
+        "Your wallet’s fee comes out of your private balance, which doesn’t cover it on top of this amount. Enter a slightly smaller amount to send. Nothing is deposited again."
+      )
+    case "leak":
+      return new FundError(
+        `Your wallet wants more time between your deposit and this transfer, so nobody can connect the two. ${safe}: try again later.`
+      )
+    default:
+      return new FundError(`The private transfer didn’t go through. ${safe}: try again.`)
+  }
 }
 
 export async function tokenBalance(
@@ -235,7 +378,7 @@ async function requireParked(p: VaultProofParams, deposits: { token: bigint; amo
 
 /** Waits until `from` is 10 blocks old (the proof reads latest - 10); returns the proving block. */
 async function provingBlockAfter(
-  p: VaultProofParams,
+  p: Pick<VaultProofParams, "provider" | "pollMs">,
   from: number | undefined,
   step: (s: FundStep) => void
 ): Promise<number> {
@@ -343,18 +486,7 @@ async function proveAndSettle(
           p.paymasterUrl,
           new ProvingServiceProofProvider("http://localhost", chainFelt)
         ),
-    // Object.create: the discovery wraps the contract's methods in a proxy, which a starknet.js
-    // Contract's read-only properties refuse (as e2e/sepolia/lib/strk20.ts does).
-    discoveryProvider: new ContractDiscoveryProvider(
-      Object.create(
-        new Contract({
-          abi: PrivacyPoolABI,
-          address: h(p.pool),
-          providerOrAccount: readProvider(p.rpcUrl, { blockIdentifier: block }),
-        }).typedv2(PrivacyPoolABI)
-      ),
-      { rateLimit: { concurrency: 4 } }
-    ),
+    discoveryProvider: discovery(p, block),
     poolContractAddress: h(p.pool),
   } as Parameters<typeof createPrivateTransfers>[0])
   // Typhoon's fee: out of the STRK this deposits, or else the vault's own STRK notes (then the
@@ -384,6 +516,22 @@ async function proveAndSettle(
   return hash
 }
 
+/** What the pool holds for an account, found and decrypted with its viewing key, at `block` (default: now). */
+function discovery(p: { rpcUrl: string; pool: bigint }, block?: number): ContractDiscoveryProvider {
+  return new ContractDiscoveryProvider(
+    // Object.create: the discovery wraps the contract's methods in a proxy, which a starknet.js
+    // Contract's read-only properties refuse (as e2e/sepolia/lib/strk20.ts does).
+    Object.create(
+      new Contract({
+        abi: PrivacyPoolABI,
+        address: h(p.pool),
+        providerOrAccount: readProvider(p.rpcUrl, block === undefined ? {} : { blockIdentifier: block }),
+      }).typedv2(PrivacyPoolABI)
+    ),
+    { rateLimit: { concurrency: 4 } }
+  )
+}
+
 /** What the vault holds privately in one token: the sum of its unspent STRK20 notes. */
 export interface PrivateBalance {
   token: bigint
@@ -401,18 +549,7 @@ export async function privateBalances(p: {
   vault: bigint
   viewingKey: bigint
 }): Promise<PrivateBalance[]> {
-  const discovery = new ContractDiscoveryProvider(
-    // Object.create: see proveAndSettle.
-    Object.create(
-      new Contract({
-        abi: PrivacyPoolABI,
-        address: h(p.pool),
-        providerOrAccount: readProvider(p.rpcUrl),
-      }).typedv2(PrivacyPoolABI)
-    ),
-    { rateLimit: { concurrency: 4 } }
-  )
-  const { notes } = await discovery.discoverNotes(p.vault, p.viewingKey)
+  const { notes } = await discovery(p).discoverNotes(p.vault, p.viewingKey)
   const out: PrivateBalance[] = []
   for (const [token, list] of notes.entries()) {
     const amount = list.reduce((sum, n) => sum + BigInt(n.amount), 0n)

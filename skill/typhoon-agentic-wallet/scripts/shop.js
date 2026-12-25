@@ -6,7 +6,8 @@
 //   typhoon-agent approvals --service <id>           (your human's approvals for a service's purchases)
 //   typhoon-agent shop check --merchant <name> [--card usa|intl|reloadable]
 //   typhoon-agent card buy --amount <USD> [--intl] [--digital] --merchant <shop> --link <product page> [--cart <what is in it>] [--why <text>] | card buy --order <id>
-//   typhoon-agent card show --id <card id> [--type usa|intl|reloadable]   (number, expiry, CVV: for one checkout)
+//   typhoon-agent card show [--type usa|intl|reloadable] [--id <card id>] [--order <id>]   (number, expiry, CVV: for one checkout)
+//   typhoon-agent card pipe [same flags] -- <program> [args]   (the same details as JSON on the program's stdin, never printed)
 //   typhoon-agent card list [--type usa|intl|reloadable] | card balance --id <card id> [--type usa|intl]
 //   typhoon-agent card record --order <id> [--merchant <name>] [--ref <shop's order number>] [--category <c>] [--note <text>]
 //   typhoon-agent card cancel --order <id>
@@ -14,7 +15,9 @@
 //   typhoon-agent giftcard search --q <brand> [--country <CC>] | buy --id <product> --amount <face value> [--country <CC>] [--max-usd <USD>] [--why <text>] | show --id <card id>
 //   typhoon-agent reloadable setup [--email <email>|--phone <phone>] [--code <6-digits> --consent] [--holder-ip <ip>] [--fields <json>]
 //   typhoon-agent reloadable balance | reloadable status
-//   typhoon-agent reloadable fund --amount <USD> --merchant <subscription> [--why <text>] [--create] [--reusable|--single-use] [--from-laso-balance]
+//   typhoon-agent reloadable plan --amount <bill> [--currency <CUR>] [--margin <percent>] --merchant <name>   (how to pay a bill; moves nothing)
+//   typhoon-agent reloadable billing [--address <text>]   (the billing address shops check the reloadable card against)
+//   typhoon-agent reloadable fund --amount <USD> --merchant <subscription> [--why <text>] [--create [--new-card]] [--reusable|--single-use] [--from-laso-balance]
 //   typhoon-agent reloadable fund-from-balance --amount <USD> [--create] [--reusable|--single-use]
 //   typhoon-agent reloadable create --amount <USD> [--reusable|--single-use]
 //   typhoon-agent reloadable withdraw (--all | --amount <USD>) [--card <id>] [--to-laso-balance]
@@ -33,6 +36,7 @@
 // receipt email come from the owner-signed guardrails (`profile`): the agent cannot change them.
 import { approvalLink, intentHash, shortText } from "./approvals.js";
 import { checkProductPage } from "./product-page.js";
+import { CardNotes, DETAIL_TYPES, afterTopUp, centsUp, checkoutDetails, findCard, listCards, moneyOf, pipeCard, planBill, readCard, usdRate, waitForCredit } from "./cards.js";
 import { BaseReader, BASE, evmAddressOf, lasoSeedOf, serviceWalletKey, usdcText, usdcUnits } from "./evm.js";
 import { Laso, LasoError, LasoSessionFile, LASO } from "./laso.js";
 import { OrderBook, PRODUCTS, findUsaCard, ledgerCsv, runOrder } from "./orders.js";
@@ -94,6 +98,8 @@ const cardSummary = (c) => ({
     ...(c.card_details?.available_balance !== undefined ? { balance: c.card_details.available_balance } : {}),
     ...(c.timestamp_readable ? { bought: c.timestamp_readable } : {}),
     ...(c.expiry ? { expiry: c.expiry } : {}),
+    ...(c.balance !== undefined && c.balance !== null ? { balance: c.balance } : {}),
+    ...(c.reusable !== undefined ? { reusable: c.reusable } : {}),
 });
 const walletHex = (w) => `0x${BigInt(w).toString(16).padStart(40, "0")}`;
 /** Whether a charge's merchant is one the agent bought a subscription for ("NETFLIX.COM" ~ "Netflix"). */
@@ -131,6 +137,8 @@ export async function shopCommand(command, args, ctx) {
     };
     const base = new BaseReader(ctx.env("TYPHOON_BASE_RPC_URL", false) || BASE.PUBLIC_RPC);
     const book = new OrderBook(ctx.configDir);
+    const notes = new CardNotes(ctx.configDir);
+    const lasoOf = (type) => lasoFor(serviceByKind(CARD_KINDS[type]));
     const [sub, ...rest] = args;
     const print = ctx.print;
     let rulesRead;
@@ -200,8 +208,47 @@ export async function shopCommand(command, args, ctx) {
             tellHuman: `Please approve this purchase: ${intent.what}${intent.where ? ` (${intent.where})` : ""}, at most $${usdcText(BigInt(intent.maxUsdc))}. Open ${link} and tap Approve.`,
         });
     };
+    /** The card the flags mean (--id, --order, --type, or the only one that can pay), read for a checkout. */
+    const cardForCheckout = async (args) => {
+        const typeName = optionalFlag(args, "type");
+        if (typeName !== undefined && !DETAIL_TYPES.includes(typeName))
+            throw new Error(`--type must be ${DETAIL_TYPES.join(", ")} (a gift card's code: typhoon-agent giftcard show --id <card id>)`);
+        let cardId = optionalFlag(args, "id");
+        let type = typeName;
+        const orderId = optionalFlag(args, "order");
+        const order = orderId ? book.load(orderId) : cardId ? book.all().find((o) => o.result?.cardId === cardId) : undefined;
+        if (order) {
+            const of = { 1: "usa", 2: "intl", 4: "reloadable" }[PRODUCTS[order.product].kind];
+            if (!of)
+                throw new Error(`order ${order.id} did not buy a payment card (${PRODUCTS[order.product].label})`);
+            type ??= of;
+            cardId ??= order.result?.cardId;
+            if (!cardId && of !== "reloadable")
+                throw Object.assign(new LasoError("CARD_NOT_READY", `order ${order.id} has no card yet (step: ${order.state})`, { final: false, charged: false }), { next: `typhoon-agent ${resumeCommand(order)} --order ${order.id}` });
+        }
+        const found = await findCard({ lasoOf, cardId, type });
+        const read = await readCard({ laso: lasoOf(found.type), cardId: found.cardId, type: found.type, notes });
+        // The card is what is asked for: the owner's profile (read from Starknet) only adds to it.
+        const { profile } = await rules().catch(() => ({ profile: undefined }));
+        return checkoutDetails({ ...read, type: found.type, profile, billing: notes.load().billingAddress });
+    };
+    /** Refuses to create a second reloadable card: the one there is topped up (unless --new-card). */
+    const openReloadable = async () => (await listCards(lasoOf("reloadable"), "reloadable")).filter((c) => String(c.status).toLowerCase() === "open" && c.reusable !== false);
+    const refuseSecondCard = async (args) => {
+        if (hasFlag(args, "new-card"))
+            return;
+        const open = await openReloadable();
+        if (open.length)
+            throw Object.assign(new LasoError("CARD_EXISTS", `there is already an open reusable card (ending ${open[0].last4}, $${open[0].balance ?? "?"}): top it up instead of creating another; nothing was bridged or paid`, { final: true, charged: false }), {
+                cards: open.map(cardSummary),
+                next: "run the same command without --create (add --new-card only if your human asked for a second card)",
+            });
+    };
     /** Runs an order of `service` and prints where it ended, or what to do next. */
     const run = async (service, order, opts = {}) => {
+        // (a finished order whose card was made since needs no other)
+        if (order.createCard && !order.result?.cardId && !(order.state === "done" && (await openReloadable()).length))
+            opts = { createCard: order.createCard };
         await ctx.mainnet();
         await base.checkChain();
         const laso = lasoFor(service);
@@ -252,19 +299,44 @@ export async function shopCommand(command, args, ctx) {
                 });
                 return;
             }
+            if (order.product === "reloadable-fund" && done.state === "done" && !done.result?.cardId) {
+                // Paid is not spendable: say when the card really has it, and how to use it.
+                const credit = await waitForCredit({ laso, topUpId: done.result?.topUpId, status: done.result?.status });
+                if (credit.topUpStatus) {
+                    done.result = { ...done.result, status: credit.topUpStatus };
+                    book.save(done);
+                }
+                print({ ok: true, ...orderOutput(done), ...afterTopUp(credit, { amountText: done.amountText }), money: moneyOf(done), ...BILLING_CHECK });
+                return;
+            }
             // A debit card payout's link is shown once, for its recipient (never saved).
             print({ ok: true, ...orderOutput(done), ...(done.redemptionUrl ? { redemptionUrl: done.redemptionUrl } : {}), ...nextStep(done) }, { reveal: Boolean(done.redemptionUrl) });
         }
         catch (error) {
             const failure = ctx.failureOf(error);
+            const scrub = ctx.scrub ?? ((t) => t);
+            order.lastFailure = { at: new Date().toISOString(), step: order.state, code: failure.code, reason: scrub(String(failure.reason ?? "")).slice(0, 500) };
+            book.save(order);
+            // Reserved: the vault's first transaction went through, whatever refused the second one.
+            const reserved = order.state === "funding-reserved";
             print({
                 ...failure,
                 order: order.id,
                 step: order.state,
+                money: moneyOf(order),
+                ...(reserved
+                    ? {
+                        reserved: true,
+                        reserveTransaction: order.funding.bridge.reserveTransaction,
+                        resume: `typhoon-agent ${resumeCommand(order)} --order ${order.id}`,
+                        resumeWhen: RESUME_WHEN[failure.code] ?? (failure.final ? "once the cause in reason is fixed" : "now"),
+                        tellHuman: `The money for this purchase is safe: it is set aside in your vault and nothing was paid yet. The second step was refused, and I will finish this same order once that is fixed.`,
+                    }
+                    : {}),
                 ...(error?.approvalLink ? { approvalLink: error.approvalLink } : {}),
                 ...(error?.productPage ? { productPage: error.productPage } : {}),
                 ...(error?.tellHuman ? { tellHuman: error.tellHuman } : {}),
-                ...(order.state !== "failed" && order.state !== "paid-unlinked" && !failure.final ? { retry: `typhoon-agent ${resumeCommand(order)} --order ${order.id}` } : {}),
+                ...(order.state !== "failed" && order.state !== "paid-unlinked" && !failure.final && !reserved ? { retry: `typhoon-agent ${resumeCommand(order)} --order ${order.id}` } : {}),
                 ...(error?.bridge?.retry ? { bridgeRetry: error.bridge.retry } : {}),
             });
             process.exitCode = 1;
@@ -395,29 +467,22 @@ export async function shopCommand(command, args, ctx) {
                     return run(serviceByKind(1), newOrder("usa", { amount: a.text, format: "json", wait: "true" }, a.text, a.units, extra));
                 }
                 case "show": {
-                    const card = cardTypeOf(optionalFlag(rest, "type"));
-                    const answer = await lasoFor(serviceByKind(card.kind)).call("GET", "/get-card-data", { query: { card_id: flag(rest, "id") } });
-                    const d = answer?.card_details;
-                    if (!d?.card_number) {
-                        print({ ok: false, code: "CARD_NOT_READY", reason: `card ${answer?.card_id ?? flag(rest, "id")} is ${answer?.status ?? "not found"}: its details are not available yet`, final: false });
-                        process.exitCode = 1;
-                        return;
-                    }
-                    const { profile } = await rules();
                     print({
                         ok: true,
-                        cardId: answer.card_id,
-                        status: answer.status,
-                        cardNumber: d.card_number,
-                        expMonth: d.exp_month,
-                        expYear: d.exp_year,
-                        cvv: d.cvv,
-                        balanceUsd: d.available_balance,
-                        billingAddress: d.billing_address,
-                        ...(profile.deliveryAddress ? { deliverTo: profile.deliveryAddress } : {}),
-                        ...(profile.email ? { receiptEmail: profile.email } : {}),
-                        use: "Enter these in the shop's payment form now, then forget them: never repeat them in a message, a file or a log. Use the billing address above (for a USA card it is Laso's). Ship only to deliverTo and give the shop receiptEmail: your human set them, and you may not change them.",
+                        ...(await cardForCheckout(rest)),
+                        use: "Type these into the shop's payment form now, with your browser: that is what this command is for. Then forget them: never repeat them in a message, a file or a log. If billingAddress is there, enter it exactly. Ship only to deliverTo and give the shop receiptEmail: your human set them, and you may not change them.",
                     }, { reveal: true });
+                    return;
+                }
+                case "pipe": {
+                    const at = rest.indexOf("--");
+                    if (at < 0 || !rest[at + 1])
+                        throw new Error("usage: typhoon-agent card pipe [--type <type>] [--id <card id>] -- <program> [args] (the program reads the card as JSON on its stdin)");
+                    const details = await cardForCheckout(rest.slice(0, at));
+                    const { exitCode, output } = await pipeCard(details, rest.slice(at + 1));
+                    print({ ok: exitCode === 0, ...(exitCode === 0 ? {} : { code: "PROGRAM_FAILED", reason: `the program ended with ${exitCode}`, final: false }), cardId: details.cardId, exitCode, output });
+                    if (exitCode !== 0)
+                        process.exitCode = 1;
                     return;
                 }
                 case "list": {
@@ -429,6 +494,14 @@ export async function shopCommand(command, args, ctx) {
                 case "balance": {
                     const id = flag(rest, "id");
                     const card = cardTypeOf(optionalFlag(rest, "type"));
+                    if (card.kind === CARD_KINDS.reloadable) {
+                        // Its balance is live in Laso's list: nothing to refresh.
+                        const c = (await listCards(lasoOf("reloadable"), "reloadable")).find((x) => x.card_id === id);
+                        if (!c)
+                            throw new LasoError("CARD_NOT_FOUND", `no reloadable card ${id} (typhoon-agent card list --type reloadable)`, { final: true, charged: false });
+                        print({ ok: true, ...cardSummary(c) });
+                        return;
+                    }
                     const answer = await lasoFor(serviceByKind(card.kind)).call("POST", "/refresh-card-data", { body: { card_id: id, card_type: card.type, wait: true } });
                     const c = answer?.card;
                     print({ ok: true, cardId: id, status: c?.status ?? answer?.status, balanceUsd: c?.card_details?.available_balance, message: answer?.message ?? answer?.hint });
@@ -458,7 +531,7 @@ export async function shopCommand(command, args, ctx) {
                     return;
                 }
                 default:
-                    throw new Error("usage: typhoon-agent card buy | show | list | balance | record | cancel (see SKILL.md)");
+                    throw new Error("usage: typhoon-agent card buy | show | pipe | list | balance | record | cancel (see SKILL.md)");
             }
         }
         case "orders":
@@ -559,6 +632,8 @@ export async function shopCommand(command, args, ctx) {
                     throw new Error("pass only one of --reusable or --single-use");
                 return !s;
             };
+            // After a top-up without --create: when the card can spend it, and how.
+            const topUpDone = async (funded, amountText) => ({ ok: true, ...funded, ...afterTopUp(await waitForCredit({ laso: lasoFor(service), topUpId: funded.topUpId, status: funded.status }), { amountText }) });
             const fundFromLasoBalance = async (a, create, reusable) => {
                 const laso = lasoFor(service);
                 const { address } = walletOf(service);
@@ -580,7 +655,7 @@ export async function shopCommand(command, args, ctx) {
                     });
                     return;
                 }
-                print({ ok: true, ...funded, next: `typhoon-agent reloadable create --amount ${a.text}${reusable ? " --reusable" : " --single-use"}` });
+                print(await topUpDone(funded, a.text));
             };
             if (sub === "setup") {
                 const rawFields = optionalFlag(rest, "fields");
@@ -611,8 +686,46 @@ export async function shopCommand(command, args, ctx) {
                 print(out);
                 return;
             }
+            if (sub === "plan") {
+                const merchant = flag(rest, "merchant");
+                const amount = Number(flag(rest, "amount"));
+                if (!(amount > 0))
+                    throw new Error("--amount must be the bill's total, as a number (110.00)");
+                const currency = (optionalFlag(rest, "currency") ?? "USD").toUpperCase();
+                if (!/^[A-Z]{3}$/.test(currency))
+                    throw new Error("--currency must be a three-letter code (USD, BRL, EUR, ...)");
+                const foreign = currency !== "USD";
+                // The card's network adds its own rate and fee to a bill in another currency.
+                const margin = Number(optionalFlag(rest, "margin") ?? (foreign ? 5 : 0));
+                if (!(margin >= 0 && margin <= 25))
+                    throw new Error("--margin must be a percentage from 0 to 25");
+                const rate = foreign ? await usdRate(currency, ctx.fetch) : 1;
+                const needUsd = centsUp((amount / rate) * (1 + margin / 100));
+                const [report, rule] = await Promise.all([readReloadableBalance({ laso: lasoFor(service), base, wallet: walletOf(service).address }), ruleOf(service)]);
+                const open = book.running(service.kind)[0];
+                const plan = planBill({
+                    report,
+                    bill: { amount, currency, merchant, ...(foreign ? { ratePerUsd: rate, estimateUsd: centsUp(amount / rate), marginPercent: margin } : {}) },
+                    needUsd,
+                    merchant,
+                    rule,
+                    running: open ? { order: open.id, resume: `typhoon-agent ${resumeCommand(open)} --order ${open.id}` } : undefined,
+                });
+                print({ ok: true, moved: "nothing: this is only a plan", ...plan, ...(rule ? { approval: serviceMode(rule) === "auto" ? "not needed" : serviceMode(rule) === "ask" ? "your human approves the top-up" : `needed above $${usdcText(rule.autoMaxUsdc)}` } : {}) });
+                return;
+            }
+            if (sub === "billing") {
+                const address = optionalFlag(rest, "address");
+                if (address !== undefined)
+                    notes.save({ billingAddress: shortAddress(address) });
+                const saved = notes.load().billingAddress;
+                print({ ok: true, billingAddress: saved ?? null, ...(saved ? {} : { tellHuman: "Which address did you give when you verified your identity with Laso? Shops check the card against it, so I need it exactly as you wrote it there." }) });
+                return;
+            }
             if (sub === "fund-from-balance") {
                 const a = dollars(rest, "amount", 5, 10000);
+                if (hasFlag(rest, "create"))
+                    await refuseSecondCard(rest);
                 return fundFromLasoBalance(a, hasFlag(rest, "create"), parseReusable(rest));
             }
             if (sub === "fund") {
@@ -620,13 +733,18 @@ export async function shopCommand(command, args, ctx) {
                 const reusable = parseReusable(rest);
                 if (hasFlag(rest, "from-laso-balance")) {
                     const a = dollars(rest, "amount", 5, 10000);
+                    if (create)
+                        await refuseSecondCard(rest);
                     return fundFromLasoBalance(a, create, reusable);
                 }
                 // Strict pre-flight gate BEFORE bridging any USDC from Starknet to Base.
                 await assertReloadableReady(lasoFor(service));
                 const resumed = resume(rest);
                 if (resumed)
-                    return run(resumed.service, resumed.order, create ? { createCard: { amountText: resumed.order.amountText, reusable } } : {});
+                    // It creates a card only if it was started to, or if there is still none.
+                    return run(resumed.service, resumed.order, create && !resumed.order.result?.cardId && !(await openReloadable()).length ? { createCard: { amountText: resumed.order.amountText, reusable } } : {});
+                if (create)
+                    await refuseSecondCard(rest);
                 const extra = await story(rest);
                 if (!extra.merchant)
                     throw new Error("missing --merchant: the subscription this top-up pays (your human sees it, and charges by anyone else freeze the card's service)");
@@ -650,10 +768,10 @@ export async function shopCommand(command, args, ctx) {
                         ...(autoFunded.cardId ? { cardId: autoFunded.cardId } : {}),
                         ...(autoFunded.card?.last4 ? { last4: autoFunded.card.last4 } : {}),
                     });
-                    print(autoFunded);
+                    print(create ? autoFunded : await topUpDone(autoFunded, a.text));
                     return;
                 }
-                return run(service, newOrder("reloadable-fund", { amount: a.text }, a.text, a.units + 10000n, extra), create ? { createCard: { amountText: a.text, reusable } } : {});
+                return run(service, newOrder("reloadable-fund", { amount: a.text }, a.text, a.units + 10000n, { ...extra, ...(create ? { createCard: { amountText: a.text, reusable } } : {}) }));
             }
             if (sub === "create") {
                 await assertReloadableReady(lasoFor(service));
@@ -695,7 +813,7 @@ export async function shopCommand(command, args, ctx) {
                 print(out);
                 return;
             }
-            throw new Error("usage: typhoon-agent reloadable setup | balance | status | fund --amount <USD> --merchant <subscription> [--create] [--reusable|--single-use] [--from-laso-balance] | fund-from-balance --amount <USD> [--create] | create --amount <USD> [--reusable|--single-use] | withdraw (--all | --amount <USD>) [--card <id>] [--to-laso-balance]");
+            throw new Error("usage: typhoon-agent reloadable plan --amount <bill> [--currency <CUR>] --merchant <name> | setup | balance | status | billing [--address <text>] | fund --amount <USD> --merchant <subscription> [--create [--new-card]] [--reusable|--single-use] [--from-laso-balance] | fund-from-balance --amount <USD> [--create] | create --amount <USD> [--reusable|--single-use] | withdraw (--all | --amount <USD>) [--card <id>] [--to-laso-balance]");
         }
         case "subscriptions": {
             if (sub !== "check")
@@ -760,9 +878,17 @@ export async function shopCommand(command, args, ctx) {
             throw new Error(`unknown command ${command}`);
     }
 }
+const RESUMABLE = new Set(["quoted", "awaiting-approval", "funding-reserved", "bridging", "funded", "paying", "paid"]);
 function resumeCommand(order) {
     return { usa: "card buy", intl: "card buy", gift: "giftcard buy", venmo: "payout", paypal: "payout", bank: "pay-bill", "reloadable-fund": "reloadable fund", push: "push" }[order.product] ?? "card buy";
 }
+const BILLING_CHECK = { afterBilling: "after each billing date, run typhoon-agent subscriptions check: a charge by anyone but the subscriptions you bought sends every purchase back to your human" };
+/** When a reserved order may be resumed, by what refused its second step. */
+const RESUME_WHEN = {
+    PROOF_REJECTED: "after the skill is updated: npx skills update typhoon-agentic-wallet -g -y, then typhoon-agent install",
+    STARKSCAN_BUDGET: "after 00:00 UTC, when the daily proofs renew",
+    TY_SCREENING_UNAVAILABLE: "when typhoon-agent status shows screenedProofsLeftToday above 0",
+};
 /** An order as printed: where it is, what it cost and the transactions that funded it. */
 export function orderOutput(o) {
     const b = o.funding?.bridge;
@@ -772,6 +898,9 @@ export function orderOutput(o) {
         service: serviceByKind(PRODUCTS[o.product]?.kind)?.id,
         amount: o.amountText,
         step: o.state,
+        money: moneyOf(o),
+        ...(o.lastFailure && !["done", "cancelled"].includes(o.state) ? { lastFailure: o.lastFailure } : {}),
+        ...(RESUMABLE.has(o.state) ? { resume: `typhoon-agent ${resumeCommand(o)} --order ${o.id}` } : {}),
         ...(o.price ? { chargedUsd: usdcText(BigInt(o.price)) } : {}),
         ...(o.payee ? { payee: o.payee } : {}),
         ...(o.merchant ? { merchant: o.merchant } : {}),
@@ -786,7 +915,7 @@ function nextStep(o) {
             ? { next: `typhoon-agent card show --id ${o.result.cardId}`, then: `after checkout: typhoon-agent card record --order ${o.id} --merchant <shop> --ref <shop's order number>` }
             : { next: `the card is ${o.result.status}; run typhoon-agent card show --id ${o.result.cardId} in a few seconds` };
     if (o.product === "intl")
-        return { next: "an international card is filled by a person at Laso, usually within 24 hours: tell your human, and check with typhoon-agent card list --type intl" };
+        return { next: "an international card is filled by a person at Laso, usually within 24 hours: tell your human, and check with typhoon-agent card show --type intl (it shows the card once it is ready)" };
     if (o.product === "gift" && o.result?.cardId)
         return { next: `typhoon-agent giftcard show --id ${o.result.cardId}` };
     if ((o.product === "venmo" || o.product === "paypal") && o.result?.kycRequired)
@@ -794,7 +923,7 @@ function nextStep(o) {
     if (o.product === "push")
         return { next: "send redemptionUrl to the person being paid, privately: they open it and enter their debit card to receive the money. Never post it anywhere else." };
     if (o.product === "reloadable-fund")
-        return { next: "after each billing date, run typhoon-agent subscriptions check: a charge by anyone but the subscriptions you bought sends every purchase back to your human" };
+        return { next: `typhoon-agent card show --type reloadable${o.result?.cardId ? ` --id ${o.result.cardId}` : ""}`, ...BILLING_CHECK };
     if (o.result?.paymentId)
         return { next: `typhoon-agent payout-status --id ${o.result.paymentId}` };
     return {};

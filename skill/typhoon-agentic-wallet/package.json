@@ -1,6 +1,6 @@
 {
   "name": "typhoon-skill",
-  "version": "0.4.0",
+  "version": "0.4.3",
   "license": "MIT",
   "private": true,
   "description": "The Typhoon skill's scripts and the packages they use. Install exactly the pinned packages once in this folder: npm ci --ignore-scripts --omit=dev",

@@ -17,15 +17,18 @@ import {
   formatUnits,
   parseUnits,
 } from "ethers"
+import { toast } from "sonner"
 
 import { type AvatarCode, decodeProfile, defaultAvatar, encodeProfile } from "@/lib/agent-profile"
 import { BNB_TESTNET } from "@/lib/network-choice"
-import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails } from "../core/guardrails.ts"
+import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails, type SpendState } from "../core/guardrails.ts"
 import { computeLimits } from "../core/limits.ts"
 import type { Contact } from "../core/contacts.ts"
 import type { KeySeed } from "../core/keys.ts"
 import { BLOCKS_PER_DAY, type Draft, defaultDraft, draftToContacts, draftToGuardrails, guardrailsToDraft } from "../guardrails"
-import type { AgentTx } from "../history"
+import { download, setupFileName } from "../format"
+import { type AgentTx, spentBetween } from "../history"
+import { heldDeposits, waitingAmount } from "../held-deposit"
 import { findKnownToken } from "../networks"
 import {
   type ActivityEntry,
@@ -53,7 +56,6 @@ import {
   privateSeed,
   relayOwner,
   vaultDomain,
-  DEPLOY_BLOCK,
   DOMAIN,
   POLICY_TYPES,
   POOL,
@@ -66,11 +68,13 @@ import {
   VAULT_ABI,
   WBNB,
   agentWalletOf,
+  identityKeyOf,
   keysTypedData,
   openContacts,
   openName,
   openPolicy,
-  openSpendState,
+  openRecord,
+  paymentCount,
   sealContacts,
   sealName,
   sealPolicy,
@@ -78,6 +82,7 @@ import {
   seedFromRS,
   seedOf,
   setupFile,
+  slotOf,
   viewingCommitment,
   viewingKeyOf,
 } from "./chain"
@@ -133,8 +138,11 @@ const localProfiles = (owner: string): Record<string, string> => {
     return {}
   }
 }
-/** How many blocks one history read covers (public nodes cap `eth_getLogs` ranges). */
-const LOG_SPAN = 40_000
+/** How far after its proving block a payment is looked for: the pool refuses older proofs. */
+const LANDING_BLOCKS = 256
+const GWEI = 1_000_000_000n
+/** How many payments one history read covers. */
+const HISTORY_PAGE = 10
 /** At most this many agent key generations are tried to find the current one. */
 const MAX_GENERATIONS = 512n
 /** The derive's calldata must stay under 8 KB: about 80 listed wallets (EVM-next/README.md). */
@@ -143,6 +151,15 @@ const MAX_BNB_RECIPIENTS = 80
 const readProvider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20, cacheTimeout: -1 })
 const read = (address: string, abi: string[]) => new Contract(address, abi, readProvider)
 const registryRead = read(REGISTRY, REGISTRY_ABI)
+
+/** The agent's payments so far, counted on the registry by the slots only its viewing key gives. */
+const countPayments = (identityKey: bigint): Promise<bigint> =>
+  paymentCount(async (indices) => [...(await registryRead.written(indices.map((i) => slotOf(identityKey, i))))])
+/** Payment `index`'s spend record, opened. */
+async function readRecord(identityKey: bigint, index: bigint): Promise<SpendState> {
+  const [salt, counters] = await registryRead.record(slotOf(identityKey, index))
+  return decodeSpendState(openRecord(identityKey, index, BigInt(salt), [...counters].map(BigInt)))
+}
 
 // ---- The session (tab memory only), as in store.tsx ----
 
@@ -161,8 +178,6 @@ interface BnbExtra {
   contacts?: Contact[]
   /** The contacts as saved on-chain (to know whether a save must replace them). */
   savedContacts?: string[]
-  /** The next history read's oldest block, for "older". */
-  historyFrom?: number
   /** A private agent's owner key (`ownerWalletOf`); undefined for an agent linked to the wallet. */
   ownerKey?: Wallet
 }
@@ -338,12 +353,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     const { address: found, ownerKey } = vaults[index]
     const { entry, seed, vault, agent, gv, commitment } = summaries[index]
     const { paused } = entry
-    const [linked, nonce, policyHash, [salt, counters], encrypted, contactWords, agentsPaused, block, poolKey] =
+    const [linked, nonce, policyHash, encrypted, contactWords, agentsPaused, block, poolKey] =
       await Promise.all([
         vault.linkedWallet(),
         vault.ownerNonce(),
         vault.policyHash(),
-        vault.spendState(),
         registryRead.encryptedPolicy(found),
         registryRead.getContacts(found),
         registryRead.agentsPaused(),
@@ -421,7 +435,10 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     const names = openContacts(k!, [...contactWords])
     extra.savedContacts = [...contactWords]
     extra.contacts = policy.recipients.map((address, i) => ({ address, name: names[i] ?? "" })).filter((c) => c.name)
-    const state = decodeSpendState(openSpendState(k!, found, BigInt(salt), [...counters].map(BigInt)))
+    const identityKey = identityKeyOf(k!, found)
+    const payments = await countPayments(identityKey)
+    const state = payments > 0n ? await readRecord(identityKey, payments - 1n) : decodeSpendState(Array(11).fill(0n))
+    if (stale()) return
     session.limits = computeLimits(policy, state, { block: BigInt(block), paused, agentActive: entry.hasAgent, agentsPaused })
     session.limitDecimals = { [`0x${BigInt(WBNB).toString(16)}`]: 18 }
     if (fresh || (!session.draftDirty && session.guardrailsShown !== BigInt(gv))) {
@@ -437,7 +454,9 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         ? await spendableBalance(await PoolReader.at(httpRpc(RPC_URL, { batchSize: 20 }), POOL), BigInt(found), k!, BigInt(WBNB))
         : 0n
       if (stale() || extra.vaultAddress !== found) return
-      session.balances = spendable > 0n ? [{ token: BigInt(WBNB), amount: spendable, decimals: 18 }] : []
+      // In whole gwei: setting up an agent leaves 1 wei in its balance, which is not money to show.
+      const amount = spendable - (spendable % GWEI)
+      session.balances = amount > 0n ? [{ token: BigInt(WBNB), amount, decimals: 18 }] : []
       session.balancesFailed = false
     } catch {
       if (stale()) return
@@ -852,6 +871,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       const agent = agentWalletOf(extra.vaultSeed!, extra.generation)
       session.handoff = setupFile({ agentKey: agent.privateKey, viewingKey: session.viewingKey, owner: vaultOwner(), vault })
       force()
+      // As on Starknet: straight to the browser's downloads, so the owner only tells the agent it's there.
+      const name = selectedLabel() ?? defaultVaultLabel(session.vaultIndex ?? 0)
+      download(setupFileName(name, true), session.handoff)
+      setStatus("keys", `Setup file downloaded. Tell ${name} it’s downloaded: it picks the file up by itself.`, "ok")
+      log({ label: "Setup file regenerated", kind: "info" })
     })
   }
 
@@ -885,29 +909,53 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     return done === true
   }
 
-  /** The agent's guarded transfers (the registry's `Settled`), newest first. */
+  /**
+   * The agent's payments, newest first, read as on Starknet (history.ts): each has its own record,
+   * opened with the viewing key. It says what the agent had spent and the block it was proven at, so
+   * the transaction is the one soon after whose `Settled` carries that slot.
+   */
   async function readHistory(older?: boolean): Promise<void> {
     const vault = extra.vaultAddress
-    if (!vault) return
+    const k = session.viewingKey
+    if (!vault || k === undefined) return
     setHistoryReading(true)
     try {
-      const tip = await readProvider.getBlockNumber()
-      const to = older && extra.historyFrom !== undefined ? extra.historyFrom - 1 : tip
-      const from = Math.max(DEPLOY_BLOCK, to - LOG_SPAN + 1)
-      const logs = to < DEPLOY_BLOCK ? [] : await registryRead.queryFilter(registryRead.filters.Settled(vault), from, to)
+      const identityKey = identityKeyOf(k, vault)
+      const known = session.history ?? []
+      const [count, tip] = await Promise.all([countPayments(identityKey).then(Number), readProvider.getBlockNumber()])
+      const to = older && known.length ? known[known.length - 1].n - 1 : count
+      const from = older || !known.length ? Math.max(0, to - HISTORY_PAGE) : known[0].n
+      const states = await Promise.all(
+        Array.from({ length: to - from + (from > 0 ? 1 : 0) }, (_, i) => readRecord(identityKey, BigInt(i + from - (from > 0 ? 1 : 0))))
+      )
+      if (from === 0) states.unshift(decodeSpendState(Array(11).fill(0n)))
       const found: AgentTx[] = await Promise.all(
-        logs.map(async (l) => {
-          const b = await readProvider.getBlock(l.blockNumber)
-          const seq = Number((l as unknown as { args: [string, bigint] }).args[1])
-          return { n: seq, kind: "private" as const, hash: l.transactionHash, block: l.blockNumber, time: b?.timestamp, out: [], back: [] }
+        Array.from({ length: to - from }, async (_, i): Promise<AgentTx> => {
+          const [previous, state] = [states[i], states[i + 1]]
+          const proven = Number(state.lastBlock)
+          const row: AgentTx = {
+            n: from + i + 1,
+            kind: "private",
+            block: proven,
+            out: spentBetween(previous, state).map((o) => ({ ...o, decimals: tokenDecimals(o.token) })),
+            back: [],
+          }
+          // Without its transaction (the node keeps no old logs), the payment is still listed.
+          try {
+            const slot = slotOf(identityKey, BigInt(from + i))
+            const [l] = await registryRead.queryFilter(registryRead.filters.Settled(slot), proven, Math.min(proven + LANDING_BLOCKS, tip))
+            if (!l) return row
+            const b = await readProvider.getBlock(l.blockNumber)
+            return { ...row, hash: l.transactionHash, block: l.blockNumber, time: b?.timestamp }
+          } catch {
+            return row
+          }
         })
       )
       if (extra.vaultAddress !== vault) return
-      const known = older ? (session.history ?? []) : (session.history ?? []).filter((x) => x.block < from)
-      const merged = [...found, ...known.filter((x) => !found.some((f) => f.hash === x.hash))].sort((a, b) => b.block - a.block)
-      session.history = merged
+      const rows = found.reverse()
+      session.history = older ? [...known, ...rows] : [...rows, ...known]
       session.historyFailed = false
-      extra.historyFrom = older || extra.historyFrom === undefined ? from : Math.min(from, extra.historyFrom)
     } catch {
       if (extra.vaultAddress === vault) session.historyFailed = true
     } finally {
@@ -966,8 +1014,14 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const heldFor = (vault: bigint, token: bigint) =>
+    extra.wallet === undefined
+      ? undefined
+      : heldDeposits(() => localStorage, { chain: BNB_TESTNET, owner: BigInt(extra.wallet), vault, token })
+
   // As a STRK20 wallet on Starknet: the wallet deposits into its own Veil balance, then sends the
-  // amount privately to the agent (fund.ts). The agent's vault never receives a public transfer.
+  // amount privately to the agent (fund.ts). The first time these are two steps the owner takes, so
+  // nothing shows whose agent it is. The agent's vault never receives a public transfer.
   async function fundAgent(token: bigint, amountText: string): Promise<void> {
     const vault = session.vault
     const wallet = extra.wallet
@@ -987,6 +1041,8 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       return fail("Enter an amount as a number, like 0.05.")
     }
     if (amount <= 0n) return fail("Enter an amount above 0.")
+    const held = heldFor(vault, token)
+    if (!held) return
     // The proof window opens on the click itself: after an await the browser would block it.
     const prover = openProverWindow(import.meta.env.BASE_URL)
     setBusy((b) => ({ ...b, fund: true }))
@@ -994,20 +1050,34 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     setFunding({ ...tag, state: "running", step: { step: "preparing" } })
     try {
       const vaultAddress = getAddress("0x" + vault.toString(16).padStart(40, "0"))
-      const hash = await fundFromWallet({
+      const done = await fundFromWallet({
         raw,
         signer: await signer(),
         owner: wallet,
         root,
         vault: vaultAddress,
         amount,
+        held,
+        reserved: (session.vaults ?? []).reduce(
+          (sum, v) => (v.address === vault ? sum : sum + (heldFor(v.address, token)?.read()?.amount ?? 0n)),
+          0n
+        ),
         prover,
         stillSelected: () => session.vault === vault && extra.wallet === wallet && extra.seedHex === root,
         onStep: (step) => setFunding({ ...tag, state: "running", step }),
       })
-      log({ label: `Added ${amountText.trim()} WBNB`, kind: "ok", hash, agent: tag.agent })
+      const moved = `${amountText.trim()} WBNB`
+      if (done.sent === 0n) {
+        // The first time: it waits in the owner's private balance, and the page offers to send it.
+        log({ label: `Deposited ${moved} into your private balance`, kind: "ok", hash: done.hash, agent: tag.agent })
+        setFunding(undefined)
+        setStatus("fund", `Deposited ${moved}. Send it to ${tag.agent} next.`, "ok")
+        toast.success(`${moved} deposited. Send it to ${tag.agent} next.`)
+        return
+      }
+      log({ label: `Added ${moved}`, kind: "ok", hash: done.hash, agent: tag.agent })
       setFunding({ ...tag, state: "done", amount: amountText.trim(), symbol: "WBNB" })
-      setStatus("fund", `Added ${amountText.trim()} WBNB.`, "ok")
+      setStatus("fund", `Added ${moved}.`, "ok")
       void refresh()
     } catch (e) {
       fail(e instanceof BnbFundError ? e.message : errorText(e))
@@ -1088,6 +1158,13 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     saveGuardrails,
     funding,
     fundAgent,
+    heldDeposit: (token) =>
+      session.vault === undefined ? undefined : waitingAmount(heldFor(session.vault, token)?.read()),
+    keepDeposit: (token) => {
+      if (session.vault !== undefined) heldFor(session.vault, token)?.write(undefined)
+      toast("Kept in your private balance. It’s used first the next time you add funds.")
+      force()
+    },
     walletBalance,
     canFund: connected,
     clearFunding: () => setFunding(undefined),

@@ -6,10 +6,16 @@ export class PoolReader {
   static at(rpc: Rpc, pool: string | bigint, opts?: { block?: bigint; page?: number }): Promise<PoolReader>
   readonly block: bigint
   viewingPublicKey(user: bigint): Promise<bigint>
+  /** Whether each channel is open, by its `channelMarker`. */
+  channelMarkers(markers: bigint[]): Promise<boolean[]>
 }
 /** What `owner` can spend of `token` in the pool: its unspent notes, read with its viewing key `k`. */
 export function spendableBalance(r: PoolReader, owner: bigint, k: bigint, token: bigint): Promise<bigint>
 export function publicViewingKey(k: bigint): bigint
+/** The key of the channel `sender` -> `recipient`; `k` is the sender's private viewing key. */
+export function channelKey(sender: bigint, k: bigint, recipient: bigint, recipientViewingKey: bigint): bigint
+/** What the pool marks when the channel `sender` -> `recipient` opens. */
+export function channelMarker(sender: bigint, recipient: bigint, channelKey: bigint, recipientViewingKey: bigint): bigint
 /** `k` itself when it is a valid private viewing key (0 < k < half the Stark curve order). */
 export function viewingKeyScalar(k: bigint): bigint
 export function randomFelt(): bigint

@@ -87,6 +87,31 @@ const REQUIRED = [
   "TYPHOON_AGENT_KEY",
   "TYPHOON_PAYMASTER_URL",
 ];
+/** This skill's version, and the one published (undefined when GitHub does not answer). */
+const VERSION = JSON.parse(fs.readFileSync(join(skillDir, "package.json"), "utf8")).version;
+const PUBLISHED = "https://raw.githubusercontent.com/typhoonmixer/typhoon-agentic-wallet/main/skills/typhoon-agentic-wallet/package.json";
+const newer = (a, b) => {
+  const [x, y] = [a, b].map((v) => String(v).split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+async function versions() {
+  let latest;
+  try {
+    const res = await fetch(PUBLISHED, { signal: AbortSignal.timeout(5_000) });
+    if (res.ok) latest = (await res.json()).version;
+  } catch {
+    /* offline: only this version is known */
+  }
+  return {
+    version: VERSION,
+    latestVersion: latest ?? null,
+    ...(latest && newer(latest, VERSION)
+      ? { updateAvailable: true, update: "run: npx skills update typhoon-agentic-wallet -g -y, then node scripts/typhoon-agent.mjs install (your setup file and orders are kept)" }
+      : { updateAvailable: latest ? false : null }),
+  };
+}
+
 const problemsOf = (settings) => REQUIRED.filter((k) => !settings[k] || settings[k].startsWith("<"));
 
 async function install() {
@@ -144,6 +169,7 @@ async function install() {
   answer({
     ok: true,
     installed: true,
+    ...(await versions()),
     steps,
     machine,
     connected,
@@ -183,6 +209,22 @@ function connect() {
       }
     }
     found.sort((a, b) => b.at - a.at);
+    // Files of different vaults: which agent this is is the owner's to say, not the newest file's.
+    const files = found.map(({ path }) => {
+      const { settings, agentName } = parseSetup(fs.readFileSync(path, "utf8"));
+      return { file: path, agentName: agentName ?? null, vault: settings.TYPHOON_VAULT };
+    }).filter((f) => f.vault);
+    if (new Set(files.map((f) => BigInt(f.vault))).size > 1) {
+      answer({
+        ok: false,
+        code: "SETUP_FILE_CHOICE",
+        reason: "there are setup files of more than one Typhoon agent",
+        files,
+        tellHuman: `I found setup files for more than one of your Typhoon agents: ${[...new Set(files.map((f) => f.agentName ?? "one without a name"))].join(", ")}. Which one am I?`,
+        next: "then run: node scripts/typhoon-agent.mjs connect --file <the file of the agent they say>",
+        final: true,
+      }, 1);
+    }
     if (!found.length) {
       answer({ ok: false, code: "NOT_CONNECTED", reason: "no Typhoon setup file found in Downloads, Desktop, home or the current folder", tellHuman: ASK_FOR_FILE, final: true }, 1);
     }
@@ -202,6 +244,28 @@ function connect() {
   }
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(configDir, 0o700);
+  let previousSetupKeptAt;
+  if (fs.existsSync(setupFile) && resolve(source) !== resolve(setupFile)) {
+    const now = parseSetup(fs.readFileSync(setupFile, "utf8"));
+    const other = now.settings.TYPHOON_VAULT && BigInt(now.settings.TYPHOON_VAULT) !== BigInt(settings.TYPHOON_VAULT);
+    if (other && !args.includes("--replace")) {
+      answer({
+        ok: false,
+        code: "DIFFERENT_VAULT",
+        reason: "this setup file is for another vault than the one you are connected to; nothing was changed",
+        connectedTo: { agentName: now.agentName ?? null, vault: now.settings.TYPHOON_VAULT },
+        thisFile: { file: source, agentName: agentName ?? null, vault: settings.TYPHOON_VAULT },
+        tellHuman: `I am connected to one of your Typhoon wallets${now.agentName ? ` (${now.agentName})` : ""}, and this setup file is for a different one${agentName ? ` (${agentName})` : ""}. Do you want me to switch to the new one? Money in the old wallet stays there, and I will no longer use it.`,
+        next: `only if they say yes: node scripts/typhoon-agent.mjs connect --file '${source}' --replace`,
+        final: true,
+      }, 1);
+    }
+    if (other) {
+      previousSetupKeptAt = `${setupFile}.${Date.now()}.previous`;
+      fs.copyFileSync(setupFile, previousSetupKeptAt);
+      fs.chmodSync(previousSetupKeptAt, 0o600);
+    }
+  }
   fs.copyFileSync(source, setupFile);
   fs.chmodSync(setupFile, 0o600);
   let removed = false;
@@ -222,11 +286,42 @@ function connect() {
     // Wallets on Base for real-world purchases (Laso), one per service: in setup files from the app since 2026-12.
     realWorldWallets: Boolean(settings.TYPHOON_LASO_SEED && !settings.TYPHOON_LASO_SEED.startsWith("<")),
     storedAt: setupFile,
+    ...(previousSetupKeptAt ? { previousSetupKeptAt } : {}),
     downloadedCopyDeleted: removed,
     next: "run: node scripts/typhoon-agent.mjs register, then status",
   });
 }
 
+/**
+ * `rpc --url <address>`: changes only the Starknet node in the setup file, once the new one serves
+ * this vault's chain and the storage proofs a private transfer is proven from.
+ */
+async function changeNode() {
+  const url = option("url");
+  if (!url || !/^https?:\/\//.test(url)) answer({ ok: false, code: "ERROR", reason: "usage: typhoon-agent rpc --url <the node's https address>", final: true }, 1);
+  if (!fs.existsSync(setupFile)) answer({ ok: false, code: "NOT_CONNECTED", reason: "no setup file yet", tellHuman: ASK_FOR_FILE, final: true }, 1);
+  const text = fs.readFileSync(setupFile, "utf8");
+  const { settings } = parseSetup(text);
+  const refuse = (reason) => answer({ ok: false, code: "RPC_UNSUITABLE", reason: `${reason}; the node was not changed`, tellHuman: "That Starknet node address doesn't work for your wallet. Could you send me another one?", final: true }, 1);
+  // The address may carry an API key: no error quotes it.
+  const ask = async (method, params) => {
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+    return res ? res.json().catch(() => ({ error: { message: `HTTP ${res.status}` } })) : { error: { message: "no answer" } };
+  };
+  const chain = await ask("starknet_chainId", []);
+  if (!chain.result) refuse(`it did not answer as a Starknet node (${String(chain.error?.message ?? "no result").replaceAll(url, "the node").slice(0, 120)})`);
+  const served = Buffer.from(BigInt(chain.result).toString(16), "hex").toString("latin1");
+  if (settings.TYPHOON_CHAIN_ID && served !== settings.TYPHOON_CHAIN_ID) refuse(`it serves ${served}, and this vault is on ${settings.TYPHOON_CHAIN_ID}`);
+  const block = await ask("starknet_blockNumber", []);
+  const proof = block.result === undefined ? block : await ask("starknet_getStorageProof", { block_id: { block_number: block.result - 10 }, contract_addresses: [settings.TYPHOON_POOL] });
+  if (!proof.result) refuse("it does not serve storage proofs, which private transfers need");
+  fs.writeFileSync(setupFile, text.replace(/^TYPHOON_RPC_URL=.*$/m, () => `TYPHOON_RPC_URL=${url}`), { mode: 0o600 });
+  fs.chmodSync(setupFile, 0o600);
+  answer({ ok: true, node: new URL(url).host, chain: served, storageProofs: true, changed: "only the node", next: "run: node scripts/typhoon-agent.mjs status" });
+}
+
+if (command === "version") answer({ ok: true, ...(await versions()) });
+if (command === "rpc") await changeNode();
 if (command === "install") await install();
 if (command === "connect") connect();
 

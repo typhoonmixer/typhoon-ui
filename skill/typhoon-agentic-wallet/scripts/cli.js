@@ -72,31 +72,30 @@
 // then makes the calls and brings the app's payouts back into the vault's notes (a `shadow-call`).
 // OFFMARKET (Polymarket) is the Privacy Bridge to and from Polygon: `offmarket fund|return|claim`
 // are `bridge-out|bridge-in|claim --chain polygon`.
-// The output reaches the vault through the registry, and the STRK20 pool screens it unless it
-// lists the registry as exempt: the proof then needs a screening attestation. A hosted prover
-// (TYPHOON_PROVER_URL) gets one itself; with TYPHOON_SCREENING_URL (a STRK20 proof interceptor run
-// with screening credentials) the local prover asks it; otherwise Typhoon's paymaster proves it
-// (./paymaster-prover.js: the agent sends it the unproven transaction, and the paymaster has it
-// proven and screened by the Starknet Foundation's prover through Starkscan, with its own key).
-// A paymaster that does not prove refuses it before anything is spent (TY_SCREENING_UNAVAILABLE).
-// Every transaction that needs no screening is proven on this machine.
+// Which prover proves what. Only a private `transfer` to an address already registered in the
+// STRK20 pool is proven on this machine, by the skill's `typhoon-prover` (next to this script, run
+// only if its SHA-256 is the pinned one). Every other transaction (register, withdraw, swaps,
+// stakes, loans, claims, both halves of a bridge out, moves into and calls from a shadow account)
+// is sent unproven to Typhoon's paymaster, which has it proven and screened by the Starknet
+// Foundation's prover through Starkscan, with its own key (./paymaster-prover.js). A paymaster that
+// does not prove, or has too few proofs left today, refuses it before anything moves
+// (TY_SCREENING_UNAVAILABLE, STARKSCAN_BUDGET). Two settings, only ever set by a human, change
+// this: TYPHOON_PROVER_URL (a hosted STRK20 prover, for every transaction) and
+// TYPHOON_SCREENING_URL (a STRK20 proof interceptor run with screening credentials: this machine
+// then proves the other transactions too, and asks it for their screening).
 //
-// Where the vault's viewing key goes. By default nowhere: payments are proven on this machine by
-// the skill's `typhoon-prover` (next to this script, run only if its SHA-256 is the pinned one),
-// and the vault's notes are found by reading the STRK20 pool's views from TYPHOON_RPC_URL. Two
-// settings send it away, and the service then can read the vault's whole history, for good:
-// TYPHOON_PROVER_URL (a remote STRK20 proving service: the proof request carries the key) and
-// TYPHOON_DISCOVERY_URL (a STRK20 discovery service: it is sent the key to find notes). So does
-// TYPHOON_SCREENING_URL, for swaps and stakes only, unless the interceptor runs on this machine:
-// it is sent the transaction, which carries the key. And so does TYPHOON_PAYMASTER_URL, for the
-// transactions the pool screens (swaps, stakes, loans, a shadow call's payout) when no
-// TYPHOON_SCREENING_URL is set: it has them proven by Starkscan's STRK20 prover relay.
-import { accessSync, chmodSync, constants as fsConstants, existsSync, statSync } from "node:fs";
+// Where the vault's viewing key goes. A transfer inside the pool keeps it on this machine, and the
+// vault's notes are found by reading the STRK20 pool's views from TYPHOON_RPC_URL. A proof request
+// carries the key, so whoever proves can read the vault's whole history, for good: the paymaster
+// (TYPHOON_PAYMASTER_URL), Starkscan and the prover behind it, for every other transaction; or
+// TYPHOON_PROVER_URL, or TYPHOON_SCREENING_URL unless it runs on this machine, when set.
+// TYPHOON_DISCOVERY_URL (a STRK20 discovery service) is sent the key to find notes.
+import { accessSync, chmodSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Contract, shortString } from "starknet";
 import { rpcProvider } from "./rpc.js";
-import { TyphoonAgent, createAgentPrivateTransfers, staleInputsFrom, } from "./agent.js";
-import { getAgentFee, getOpenNoteScreeningPolicy, poolScreeningRefusalFrom } from "./chain.js";
+import { OwnChannelMissingError, OwnChannelUnconfirmedError, TyphoonAgent, createAgentPrivateTransfers, staleInputsFrom, } from "./agent.js";
+import { getAgentFee, getPoolPublicKey, poolScreeningRefusalFrom } from "./chain.js";
 import { TyphoonError, typhoonErrorFrom } from "./guardrails.js";
 import { limitsReport } from "./limits.js";
 import { LocalProofProvider, sha256File } from "./local-prover.js";
@@ -105,7 +104,7 @@ import { PROVER_FILES, PROVER_SHA256, proverPlatform } from "./prover-pins.js";
 import { redact, redactCardNumbers, redactTokens, secretForms, urlSecretForms, withoutCardData } from "./redact.js";
 import { arcxCancel, arcxLimitOrder, arcxMarketOrder, arcxMarkets, arcxOpenOrders, opusBorrow, opusClose, opusDeposit, opusOpen, opusRepay, opusTroves, opusWithdraw, supervegaBuy, supervegaClaim, supervegaExercise, supervegaMarkets, trovesClaim, trovesDeposit, trovesPosition, trovesStrategies, trovesVault, trovesWithdraw, } from "./apps.js";
 import { appNameFelt, parseCollect, parseShadowCalls, shadowAccountState, vaultShadowAccount } from "./shadow.js";
-import { PaymasterProofProvider } from "./paymaster-prover.js";
+import { PaymasterProofProvider, ScreenedProofError } from "./paymaster-prover.js";
 import { Paymaster, ProofRejectedError, TransactionUnconfirmedError } from "./submitter.js";
 import { SHOP_COMMANDS, shopCommand } from "./shop.js";
 import { evmAddressOf, lasoSeedOf, serviceWalletKey } from "./evm.js";
@@ -113,6 +112,7 @@ import { SERVICES } from "./services.js";
 import { LasoError } from "./laso.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
+const SKILL_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 /** The agent's secrets: scrubbed from everything printed, never echoed in an error. */
 const SECRETS = ["TYPHOON_VIEWING_KEY", "TYPHOON_AGENT_KEY", "TYPHOON_LASO_SEED"];
 /** Service URLs, which often carry an API key: their credential parts are scrubbed too. */
@@ -244,8 +244,8 @@ function localProver(strk20, chainId, screeningUrl) {
     });
 }
 /**
- * Typhoon's paymaster, for a transaction the pool screens: it is sent the unproven transaction and
- * has it proven and screened remotely (POST /prove). Its Starkscan key and budget stay with it.
+ * Typhoon's paymaster, for every transaction but a transfer inside the pool: it is sent the
+ * unproven transaction and has it proven and screened remotely (POST /prove). Its Starkscan key and budget stay with it.
  */
 function paymasterProver(strk20, chainId) {
     return new PaymasterProofProvider({
@@ -254,8 +254,21 @@ function paymasterProver(strk20, chainId) {
         ProvingServiceError: strk20.ProvingServiceError,
     });
 }
-/** Whether a screened proof goes to the paymaster: no hosted prover and no screening service set. */
-function screenedByPaymaster() {
+/**
+ * The prover of one transaction. Only a transfer to an address already in the STRK20 pool
+ * (`inPool`) is proven on this machine; anything else goes to the paymaster, unless a human set a
+ * hosted prover or a screening service.
+ */
+function proverFor(strk20, chainId, inPool) {
+    const hosted = env("TYPHOON_PROVER_URL", false);
+    if (hosted)
+        return { url: hosted, chainId: chainIdFelt(chainId) };
+    if (inPool)
+        return localProver(strk20, chainId);
+    return provenByPaymaster() ? paymasterProver(strk20, chainId) : localProver(strk20, chainId, screeningServiceUrl());
+}
+/** Whether the paymaster proves what is not a transfer inside the pool: no hosted prover and no screening service set. */
+function provenByPaymaster() {
     return !env("TYPHOON_PROVER_URL", false) && !screeningServiceUrl();
 }
 /**
@@ -287,9 +300,9 @@ function viewingKeySharedWith() {
     const screening = env("TYPHOON_SCREENING_URL", false);
     if (screening && !env("TYPHOON_PROVER_URL", false) && !isLoopback(screening))
         shared.push("TYPHOON_SCREENING_URL");
-    // Sent each screened transaction (swaps, stakes, loans, a shadow call's payout), unproven,
-    // which it has proven by Starkscan's STRK20 prover relay.
-    if (screenedByPaymaster())
+    // Sent every transaction but a transfer inside the pool, unproven, which it has proven by
+    // Starkscan's STRK20 prover relay.
+    if (provenByPaymaster())
         shared.push("TYPHOON_PAYMASTER_URL");
     return shared;
 }
@@ -308,6 +321,10 @@ function isLoopback(url) {
  * show`, `giftcard show`), and Laso's bearer tokens never print.
  */
 function print(value, opts = {}) {
+    // The vault's own channel had to be opened first (`TyphoonAgent.openOwnChannel`): say what it was.
+    const opened = wiredAgent?.ownChannelTransaction;
+    if (opened)
+        value = { ...value, ownChannel: { transactionHash: opened, paid: "nobody", why: "a first payment would have shown that your vault made it, so your vault's own private channel was opened before it, in a separate transaction. It took one more Typhoon fee and counts as one of your transactions. It happens once" } };
     const scrubbed = opts.laso && !opts.reveal ? withoutCardData(value) : value;
     let text = JSON.stringify(scrubbed, (_k, v) => (typeof v === "bigint" ? `0x${v.toString(16)}` : v), 2);
     if (opts.laso && !opts.reveal)
@@ -353,18 +370,21 @@ function paymaster() {
     return new Paymaster(env("TYPHOON_PAYMASTER_URL"));
 }
 /**
- * Whether a contract interaction's proof needs a screening attestation (the pool's policy for the
- * registry, which deposits the output), refusing one this configuration cannot get.
+ * Refuses, before anything moves, a command whose `count` proofs the paymaster cannot make: it does
+ * not prove, or has fewer left today. A paymaster that does not answer here is asked again by the
+ * proof itself. Nothing to check when a human set another prover.
  */
-async function screeningNeeded(provider, depositor = env("TYPHOON_REGISTRY")) {
-    const policy = await getOpenNoteScreeningPolicy(provider, env("TYPHOON_POOL"), depositor);
-    if (policy === "Exempt")
-        return false;
-    // Required: the depositor is screened. Delegated (Shadow Accounts): the address it names, the
-    // shadow account the tokens come from. Either way the screening service attests it.
-    if (screenedByPaymaster() && (await paymaster().health().then((h) => h?.proving !== true, () => false)))
+async function remoteProofsAvailable(count) {
+    if (count === 0 || !provenByPaymaster())
+        return;
+    const health = await paymaster().health().catch(() => undefined);
+    if (!health)
+        return;
+    if (health.proving !== true)
         throw new TyphoonError("TY_SCREENING_UNAVAILABLE");
-    return true;
+    if (health.proofsLeftToday !== undefined && Number(health.proofsLeftToday) < count) {
+        throw new ScreenedProofError("STARKSCAN_BUDGET", `this needs ${count} screened proof${count > 1 ? "s" : ""} and Typhoon's paymaster has ${health.proofsLeftToday} left today (they renew at 00:00 UTC); nothing was sent`);
+    }
 }
 /** The swap, stake, loan or other contract interaction the command asks for, quoted. */
 async function interactionOf(command, args, provider, chainId) {
@@ -400,17 +420,14 @@ async function interactionOf(command, args, provider, chainId) {
 }
 /**
  * The STRK20 SDK wired to the vault at one proving block, the paymaster, and the SDK's `Open`
- * marker: what every agent transaction is built, proven and sent with. `screening`: the proof
- * needs a screening attestation.
+ * marker: what every agent transaction is built, proven and sent with. `inPool`: it is a transfer
+ * inside the pool (see `proverFor`).
  */
-async function wire(agent, provider, chainId, screening = false, at) {
+let wiredAgent;
+async function wire(agent, provider, chainId, { inPool = false, at } = {}) {
+    wiredAgent = agent;
     const strk20 = await loadStrk20();
-    const proverUrl = env("TYPHOON_PROVER_URL", false);
-    const provingProvider = proverUrl
-        ? { url: proverUrl, chainId: chainIdFelt(chainId) }
-        : screening && screenedByPaymaster()
-            ? paymasterProver(strk20, chainId)
-            : localProver(strk20, chainId, screening ? screeningServiceUrl() : undefined);
+    const provingProvider = proverFor(strk20, chainId, inPool);
     // One proving block for the notes the SDK picks and for the proof, at which every agent
     // transaction settled so far is visible (a payment right after another waits a few blocks).
     const status = at ?? (await agent.settledStatus());
@@ -427,16 +444,17 @@ async function wire(agent, provider, chainId, screening = false, at) {
         status,
         open: strk20.Open,
         // A note spent by a move the proving block does not see yet (a shadow call, a claim, a
-        // release, the owner's own transaction): the agent waits for it, then wires again here.
-        rewire: () => wire(agent, provider, chainId, screening),
+        // release, the owner's own transaction), or the vault's own channel just opened: the agent
+        // waits for it, then wires again here.
+        rewire: () => wire(agent, provider, chainId, { inPool }),
     };
 }
 /**
  * Proves and settles one payment, contract interaction or bridge out's reservation; resolves once
  * the settle transaction succeeded on-chain.
  */
-async function settle(agent, provider, chainId, intent, screening = false) {
-    return agent.execute(intent, await wire(agent, provider, chainId, screening));
+async function settle(agent, provider, chainId, intent) {
+    return agent.execute(intent, await wire(agent, provider, chainId, { inPool: intent.kind === "transfer" }));
 }
 /**
  * The vault's status once the proving block has reached `block` (the STRK20 SDK finds a note only
@@ -473,7 +491,7 @@ async function vaultAtProvingBlock(agent, provider) {
 /** Sends a reserved bridge out (the second transaction). */
 async function release(agent, provider, chainId, reservation, after = 0n) {
     const status = await statusFrom(agent, after);
-    return agent.release(reservation, await wire(agent, provider, chainId, false, status));
+    return agent.release(reservation, await wire(agent, provider, chainId, { at: status }));
 }
 /** The bridge out the flags describe, as reserved. */
 function reservedBridge(args, chainId) {
@@ -515,8 +533,9 @@ async function sendBridgeOut(agent, provider, chainId, request) {
     const intent = await bridgeOut(request);
     // Refused here if the guardrails refuse it (protocol, withdrawals, recipient, limits).
     await agent.checkGuardrails(agent.plan(await agent.status(), intent));
-    const screening = await screeningNeeded(provider);
-    const reserved = await settle(agent, provider, chainId, intent, screening);
+    // Two proofs: the reservation, and the release that sends it.
+    await remoteProofsAvailable(2);
+    const reserved = await settle(agent, provider, chainId, intent);
     const reservation = agent.reservationOf(reserved.plan);
     const summary = {
         chain: intent.chain,
@@ -533,7 +552,7 @@ async function sendBridgeOut(agent, provider, chainId, request) {
     }
     catch (error) {
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
-            bridge: { ...summary, reserved: true, retry: releaseCommand(reservation, intent.chain), reservation },
+            bridge: { ...summary, reserved: true, money: `$${usdcDollars(intent.amount)} is reserved in the vault for this transfer (reserveTransaction succeeded). It has not left the vault. Never start another bridge-out for it: once the cause is fixed, retry sends this same reservation.`, retry: releaseCommand(reservation, intent.chain), reservation },
         });
     }
 }
@@ -660,9 +679,8 @@ function appShadow(agent, chainId, app, args) {
 const SHADOW_RISK = "Typhoon checks only what moves into a shadow account, not what it calls: an order at a bad price or a wrong recipient loses what it uses. Check prices and recipients before acting.";
 async function runApp(agent, provider, chainId, s, plan) {
     let status = await agent.status();
-    // Refused before anything moves: Shadow Accounts not listed, or tokens to bring back that cannot be screened.
+    // Refused before anything moves if the owner does not list Shadow Accounts.
     await agent.checkProtocol(s.anonymizer, status);
-    const screening = plan.collect.length > 0 && (await screeningNeeded(provider, s.anonymizer));
     const state = await shadowAccountState(provider, {
         vault: agent.vault,
         viewingKey: BigInt(secret("TYPHOON_VIEWING_KEY")),
@@ -680,11 +698,13 @@ async function runApp(agent, provider, chainId, s, plan) {
     // A funding the guardrails refuse is refused now, before any of them moves money.
     for (const intent of fundings)
         await agent.checkGuardrails(agent.plan(status, intent));
+    // One proof per funding and one for the calls: all of them, or nothing moves.
+    await remoteProofsAvailable(fundings.length + (plan.calls.length + plan.collect.length > 0 ? 1 : 0));
     const funded = [];
     const summary = () => ({ ...appOutput({ app: s.app, nonce: s.nonce.toString(), account: s.account, ...plan.details, funded }), risk: SHADOW_RISK });
     try {
         for (const intent of fundings) {
-            const { transactionHash } = await agent.execute(intent, await wire(agent, provider, chainId, false, status));
+            const { transactionHash } = await agent.execute(intent, await wire(agent, provider, chainId, { at: status }));
             funded.push({ token: BigInt(intent.token), amount: intent.amount.toString(), transactionHash });
             // The next transaction is proven from a block that has this one.
             const receipt = await provider.getTransactionReceipt(transactionHash);
@@ -702,7 +722,7 @@ async function runApp(agent, provider, chainId, s, plan) {
             calls: plan.calls,
             collect: plan.collect,
         };
-        const { transactionHash, noteIds } = await agent.shadowCall(intent, await wire(agent, provider, chainId, screening, status));
+        const { transactionHash, noteIds } = await agent.shadowCall(intent, await wire(agent, provider, chainId, { at: status }));
         print({ ok: true, transactionHash, ...summary(), broughtBack: plan.collect.map((c, i) => ({ token: c.token, note: noteIds[i] })) });
     }
     catch (error) {
@@ -866,6 +886,7 @@ async function main(argv) {
         await shopCommand(command, args, {
             env,
             print: (value, opts = {}) => print(value, { ...opts, laso: true }),
+            scrub: (text) => redactTokens(redactCardNumbers(redact(text, REDACT))),
             failureOf,
             configDir: configDir(),
             realWorld,
@@ -901,6 +922,7 @@ async function main(argv) {
             ]);
             print({
                 ok: true,
+                version: SKILL_VERSION,
                 ...status,
                 agentTransactions: Number(status.agentTransactions),
                 chainId,
@@ -912,16 +934,18 @@ async function main(argv) {
                 typhoonFee: agentFee.amount.toString(),
                 // Whether the vault's private payments are on (false: run `register` first).
                 privatePayments,
-                // Swaps, stakes, loans and shadow payouts the paymaster has proven and screened: how
-                // many more it may prove today, for every agent (renews at 00:00 UTC).
-                ...(screenedByPaymaster() && health?.proving === true ? { screenedProofsLeftToday: Number(health.proofsLeftToday ?? 0) } : {}),
+                // Everything but a transfer inside the pool is proven by the paymaster: how many more
+                // it may prove today, for every agent (renews at 00:00 UTC).
+                ...(provenByPaymaster() && health?.proving === true ? { screenedProofsLeftToday: Number(health.proofsLeftToday ?? 0) } : {}),
             });
             return;
         }
         case "register": {
-            // Turns on the vault's private payments (once): proven here with the agent key, sent
-            // by the paymaster. Nothing moves and no fee is taken.
+            // Turns on the vault's private payments (once): signed here with the agent key,
+            // proven and sent by the paymaster. Nothing moves and no fee is taken.
             await vaultAtProvingBlock(agent, provider);
+            if (!(await agent.privatePaymentsOn()))
+                await remoteProofsAvailable(1);
             const done = await agent.register(await wire(agent, provider, chainId));
             print({ ok: true, privatePayments: true, ...done });
             return;
@@ -962,8 +986,12 @@ async function main(argv) {
                 recipient: hexAddress(to.address),
                 amount: BigInt(flag(args, "amount")),
             };
-            // Refuse what the guardrails refuse before loading the prover.
+            // Refuse what the guardrails refuse before anything is proven.
             await agent.checkGuardrails(agent.plan(await agent.status(), intent));
+            if (command === "withdraw")
+                await remoteProofsAvailable(1);
+            else if ((await getPoolPublicKey(provider, env("TYPHOON_POOL"), intent.recipient)) === 0n)
+                throw new TyphoonError("TY_RECIPIENT_NOT_IN_POOL", intent.recipient);
             print({
                 ok: true,
                 transactionHash: (await settle(agent, provider, chainId, intent)).transactionHash,
@@ -979,10 +1007,10 @@ async function main(argv) {
         case "interact": {
             const intent = await interactionOf(command, args, provider, chainId);
             // Refuse what the guardrails refuse (the protocol, the tokens, the limits) and what cannot be
-            // screened, before loading the prover.
+            // proven today, before anything is sent.
             await agent.checkGuardrails(agent.plan(await agent.status(), intent));
-            const screening = await screeningNeeded(provider);
-            const { transactionHash } = await settle(agent, provider, chainId, intent, screening);
+            await remoteProofsAvailable(1);
+            const { transactionHash } = await settle(agent, provider, chainId, intent);
             // Amounts in base units as decimal strings, as `limits` prints them.
             print({
                 ok: true,
@@ -1014,13 +1042,14 @@ async function main(argv) {
                 if (!error?.bridge)
                     throw error;
                 const { reservation: _r, ...reserved } = error.bridge;
-                print({ ...failureOf(error), ...reserved });
+                print({ ...failureOf(error), ...reserved, tellHuman: "The money is safe: it is set aside in your vault and was not sent. The second step was refused, and I will finish this same transfer once that is fixed." });
                 process.exitCode = 1;
             }
             return;
         }
         case "bridge-release": {
             const reservation = reservedBridge(args, chainId);
+            await remoteProofsAvailable(1);
             const { transactionHash } = await release(agent, provider, chainId, reservation);
             print({ ok: true, transactionHash });
             return;
@@ -1049,8 +1078,8 @@ async function main(argv) {
             });
             const status = await agent.status();
             await agent.checkProtocol(inbound, status);
-            const screening = await screeningNeeded(provider, inbound);
-            const { transactionHash } = await agent.claim(intent, await wire(agent, provider, chainId, screening, status));
+            await remoteProofsAvailable(1);
+            const { transactionHash } = await agent.claim(intent, await wire(agent, provider, chainId, { at: status }));
             print({ ok: true, transactionHash, chain: intent.chain, amount: intent.minted.toString() });
             return;
         }
@@ -1106,6 +1135,7 @@ async function main(argv) {
                 tokens: [],
             });
             await agent.checkGuardrails(agent.plan(await agent.status(), intent));
+            await remoteProofsAvailable(1);
             const { transactionHash, plan } = await settle(agent, provider, chainId, intent);
             print({
                 ok: true,
@@ -1131,9 +1161,8 @@ async function main(argv) {
             const status = await agent.status();
             // Refused if the owner does not list Shadow Accounts, before anything else.
             await agent.checkProtocol(s.anonymizer, status);
-            // What comes back from a shadow account is screened (the pool's policy for the shadow account contract).
-            const screening = intent.collect.length > 0 && (await screeningNeeded(provider, s.anonymizer));
-            const { transactionHash, account, noteIds } = await agent.shadowCall(intent, await wire(agent, provider, chainId, screening, status));
+            await remoteProofsAvailable(1);
+            const { transactionHash, account, noteIds } = await agent.shadowCall(intent, await wire(agent, provider, chainId, { at: status }));
             print({
                 ok: true,
                 transactionHash,
@@ -1197,6 +1226,7 @@ function failureOf(error) {
             ...(error.charged === false ? { charged: false } : {}),
             ...(error.tellHuman ? { tellHuman: error.tellHuman } : {}),
             ...(error.next ? { next: error.next } : {}),
+            ...(error.cards ? { cards: error.cards } : {}),
             ...(error.setup ? { setup: error.setup } : {}),
             ...(error.kycUrl ? { kycUrl: error.kycUrl } : {}),
             ...(error.verificationUrl ? { verificationUrl: error.verificationUrl } : {}),
@@ -1217,6 +1247,19 @@ function failureOf(error) {
         // Still behind after the agent waited: nothing was proven or sent; the same command works later.
         return { ok: false, code: "NOTES_SETTLING", reason: stale.message, final: false };
     }
+    if (error instanceof OwnChannelUnconfirmedError) {
+        // Only the vault's own channel was sent, not what was asked for: running it again is safe.
+        return {
+            ok: false,
+            code: "OWN_CHANNEL_UNCONFIRMED",
+            ownChannelTransaction: error.transactionHash,
+            reason: error.message,
+            final: false,
+            next: "nothing was paid. Wait 2 minutes, then run the same command again",
+        };
+    }
+    if (error instanceof OwnChannelMissingError)
+        return { ok: false, code: "OWN_CHANNEL_MISSING", reason: error.message, final: false, next: "nothing was paid. Wait 2 minutes, then run the same command again" };
     if (error instanceof ProofRejectedError) {
         // The network refused this prover's proof: nothing was sent, and only a newer skill helps.
         return {
@@ -1244,8 +1287,14 @@ function failureOf(error) {
     }
     if (screening)
         return { ok: false, ...screening };
-    return { ok: false, code: "ERROR", reason: error instanceof Error ? error.message : String(error), final: false };
+    const reason = error instanceof Error ? error.message : String(error);
+    // The node did not answer, or refused for rate: nothing to do with the vault or the limits.
+    if (NODE_DOWN.test(`${reason} ${error?.cause?.code ?? ""}`)) {
+        return { ok: false, code: "RPC_UNAVAILABLE", reason: `the Starknet node did not answer: ${reason.slice(0, 400)}`, final: false, next: "wait a minute and run the same command again. If it keeps failing, ask your human for another Starknet node address and run: typhoon-agent rpc --url <address>" };
+    }
+    return { ok: false, code: "ERROR", reason, final: false };
 }
+const NODE_DOWN = /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|too many requests|rate limit|-32029|-32011|-32007|\b(?:429|502|503|504)\b.*(?:gateway|unavailable|too many)/i;
 main(process.argv.slice(2)).catch((error) => {
     print(failureOf(error));
     process.exitCode = 1;

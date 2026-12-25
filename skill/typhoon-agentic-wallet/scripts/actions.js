@@ -353,6 +353,21 @@ export function checkAgentTransaction(vault, registry, viewingKey, actions, fees
     return declared;
 }
 /**
+ * Whether these actions open the vault's own channel, which publishes the vault's address, beside
+ * anything else worth hiding. Only two transactions open it alone: the vault's registration, and a
+ * guarded one that pays nobody (`TyphoonAgent.openOwnChannel`).
+ */
+export function opensOwnChannelBesideMore(vault, registry, actions) {
+    if (!actions.some((a) => a.type === "OpenChannel" && a.recipientAddr === vault))
+        return false;
+    // The pool and the vault take a registration with nothing but the vault's own channels.
+    if (actions.some((a) => a.type === "SetViewingKey"))
+        return false;
+    const call = agentCallOf(registry, actions);
+    const p = call.payment;
+    return call.kind !== "guarded" || p.outflows.length > 0 || p.recipients.length > 0 || p.withdraws || Boolean(p.interaction ?? p.bridgeOut ?? p.fundShadow);
+}
+/**
  * Mirror of the vault's `bind_inflow`: a call that only brings value in (claiming a transfer
  * bridged in). Every channel and note it creates is the vault's; it may spend the vault's notes
  * into the vault's notes, and nothing else. Returns the protocol called (the owner must list it,

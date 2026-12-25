@@ -7,6 +7,8 @@ import { LASO, LasoError } from "./laso.js";
 
 const ACTIVE_TOPUP_STATUSES = new Set(["queued", "paid", "bridging", "delivered", "credited"]);
 const VERIFIED_KYC_STATUSES = new Set(["verified", "approved", "completed"]);
+/** Laso's API says either once the card issuer accepted the identity. */
+const APPROVED_IDENTITY = new Set(["approved", "verified"]);
 const IPV4_OR_IPV6 = /^(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{2,45})$/;
 
 /**
@@ -99,7 +101,7 @@ export async function inspectReloadableSetup(laso) {
         identityShared = identity?.shared === true;
         identityStatus = String(identity?.status ?? (identityShared ? "pending" : "not_started")).toLowerCase();
     }
-    const ready = kycVerified && issuerStatus === "linked" && identityShared && identityStatus === "approved";
+    const ready = kycVerified && issuerStatus === "linked" && identityShared && APPROVED_IDENTITY.has(identityStatus);
     return { ready, kyc, kycVerified, issuer, issuerStatus, identity, identityShared, identityStatus };
 }
 
@@ -366,7 +368,7 @@ export async function runReloadableSetup(laso, { code, consent = false, email, p
         identityStatus = String(identity?.status ?? "pending").toLowerCase();
     }
 
-    if (identityStatus === "approved" && identityShared) {
+    if (APPROVED_IDENTITY.has(identityStatus) && identityShared) {
         return {
             ok: true,
             ready: true,
@@ -426,7 +428,10 @@ export async function runReloadableSetup(laso, { code, consent = false, email, p
     };
 }
 
-/** Read-only snapshot of Base wallet USDC, Laso account balance, card issuer balance, top-ups, cards, and setup. */
+/**
+ * Read-only snapshot of Base wallet USDC, Laso account balance, card issuer balance, top-ups, cards,
+ * and setup. What could not be read is absent and named in `unknown`: it is never shown as zero.
+ */
 export async function readReloadableBalance({ laso, base, wallet }) {
     const [baseUsdc, accountBal, setup, deposit, history, cardsData] = await Promise.all([
         base.usdcBalance(wallet).catch(() => undefined),
@@ -438,6 +443,18 @@ export async function readReloadableBalance({ laso, base, wallet }) {
     ]);
 
     const lasoAccountBalanceUsd = extractAccountBalanceUsd(accountBal);
+    const amountOf = (v) => (v === undefined || v === null || !Number.isFinite(Number(v)) ? undefined : Number(v));
+    const cardList = Array.isArray(cardsData?.cards) ? cardsData.cards : undefined;
+    // Without a linked issuer Laso has no issuer balance, history or cards to give: that is not an unknown.
+    const linked = setup.issuerStatus === "linked";
+    const unknown = [
+        ...(baseUsdc === undefined ? ["USDC on Base"] : []),
+        ...(lasoAccountBalanceUsd === undefined ? ["Laso account balance"] : []),
+        ...(linked && amountOf(deposit?.balance) === undefined ? ["card issuer balance"] : []),
+        ...(linked && history === undefined ? ["top-ups"] : []),
+        ...(linked && cardList === undefined ? ["cards"] : []),
+        ...(cardList ?? []).filter((c) => String(c.status ?? "").toLowerCase() === "open" && amountOf(c.balance) === undefined).map((c) => `balance of card ${c.last4 ?? c.card_id}`),
+    ];
     const topUps = (Array.isArray(history?.top_ups) ? history.top_ups : []).map((t) => ({
         topUpId: t.top_up_id ?? t.id,
         amountUsd: Number(t.amount ?? t.funded_usd ?? 0),
@@ -453,13 +470,13 @@ export async function readReloadableBalance({ laso, base, wallet }) {
             ...(e.destination_address ? { destinationAddress: e.destination_address } : {}),
             ...(e.created_at ? { createdAt: new Date(normalizeTimestampMs(e.created_at)).toISOString() } : {}),
         }));
-    const cards = (Array.isArray(cardsData?.cards) ? cardsData.cards : []).map((c) => ({
+    const cards = (cardList ?? []).map((c) => ({
         cardId: c.card_id,
         last4: c.last4,
         expiry: c.expiry,
         status: c.status,
-        balanceUsd: Number(c.balance ?? 0),
-        spendLimitUsd: Number(c.spend_limit ?? 0),
+        balanceUsd: amountOf(c.balance),
+        spendLimitUsd: amountOf(c.spend_limit),
         reusable: c.reusable,
     }));
     const openCards = cards.filter((c) => String(c.status ?? "").toLowerCase() === "open");
@@ -475,8 +492,9 @@ export async function readReloadableBalance({ laso, base, wallet }) {
         },
         topUps,
         ...(withdrawals.length ? { withdrawals } : {}),
-        openCards,
-        cards,
+        ...(cardList || !linked ? { openCards, cards } : {}),
+        ...(unknown.length ? { unknown, warning: "What is listed in unknown could not be read. It is not zero: do not fund or create anything until it is known." } : {}),
+        ...(openCards.length ? { next: `to pay with the card: typhoon-agent card show --type reloadable${openCards.length === 1 ? ` --id ${openCards[0].cardId}` : " --id <cardId>"}` } : {}),
         setup: {
             ready: setup.ready,
             kyc: { verified: setup.kycVerified, ...(setup.kyc?.status ? { status: setup.kyc.status } : {}) },

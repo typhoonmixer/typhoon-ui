@@ -137,10 +137,14 @@ runs; the owner does nothing for it:
   payments are on (the table below), with *Check again*.
 - **The agent registers itself** (`node scripts/typhoon-agent.mjs register`, `register` in
   `skill/typhoon-agentic-wallet/scripts/agent.js`): right after `connect`, and whenever `status`
-  shows `privatePayments: false`. It proves `.register()` (one `SetViewingKey`, nothing else)
-  with its own local prover, signed `['agent', r, s]`, and Typhoon's paymaster sends it (`/settle`)
-  and pays its gas and the pool's fee. It waits until the proving block (latest - 10) has the
+  shows `privatePayments: false`. It proves `.register()` (`SetViewingKey`, then the vault's channel to
+  itself, nothing else) through the paymaster's `/prove`, signed `['agent', r, s]`, and Typhoon's paymaster
+  sends it (`/settle`) and pays its gas and the pool's fee. It waits until the proving block (latest - 10) has the
   vault, and sends nothing when the pool already has the vault's key (`alreadyOn: true`).
+- **Why the vault's own channel opens here.** The vault's change goes into its channel to itself, and
+  opening a STRK20 channel publishes its recipient. Opened inside a payment, it would say which vault
+  paid, next to who was paid. A vault registered without it opens it before its first payment, in a
+  guarded transaction that pays nobody (`openOwnChannel` in the same file) and costs one more Typhoon fee.
 - **What the vault accepts from the agent** (`AgentCall::Register`, `bind_registration` in
   `contracts/src/vault.cairo`): `SetViewingKey` alone (or with channels opened to the vault itself),
   never with a payment or anything that moves value. Like every agent transaction it needs the

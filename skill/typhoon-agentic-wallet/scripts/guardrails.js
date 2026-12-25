@@ -128,6 +128,7 @@ const EXPLANATIONS = {
     TY_CONTACTS_BAD_LEN: "too many recipient names",
     TY_CONTACT_NAME: "a recipient's name is empty, too long, repeated, or names an address the agent may not pay",
     TY_CONTACTS_CORRUPT: "the recipient names do not decrypt with this viewing key",
+    TY_RECIPIENT_NOT_IN_POOL: "this address is not registered in the STRK20 pool, so it cannot receive a private transfer",
     TY_UNKNOWN_RECIPIENT: "no allowed recipient has this name",
     TY_RECIPIENT_MAX_PER_TX: "the payment is worth more than the limit your human set for this recipient",
     TY_AMBIGUOUS_RECIPIENT: "more than one allowed recipient matches this name",
@@ -141,7 +142,7 @@ const EXPLANATIONS = {
     TY_WRONG_CHAIN: "the Starknet node serves another chain than the configured one",
     TY_WRONG_REGISTRY: "the vault does not belong to the configured Typhoon registry and STRK20 pool",
     TY_PROVER_UNVERIFIED: "the local prover is not the one this skill was built with (its SHA-256 differs)",
-    TY_SCREENING_UNAVAILABLE: "a swap or stake pays back into the vault through the registry, which the STRK20 pool screens: Typhoon's paymaster proves it with the screening it needs, and this one does not (or set TYPHOON_SCREENING_URL, a STRK20 proof interceptor, or TYPHOON_PROVER_URL, a hosted STRK20 prover)",
+    TY_SCREENING_UNAVAILABLE: "everything but a private transfer inside the STRK20 pool is proven and screened by Typhoon's paymaster, and this one does not prove (or set TYPHOON_SCREENING_URL, a STRK20 proof interceptor, or TYPHOON_PROVER_URL, a hosted STRK20 prover)",
 };
 export class TyphoonError extends Error {
     code;

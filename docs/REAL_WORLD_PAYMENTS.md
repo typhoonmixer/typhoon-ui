@@ -244,6 +244,25 @@ A debit card payout's `redemption_url` is printed once and never saved.
   masks Luhn-valid numbers and removes JWTs. Order files and the ledger never store card data.
 - `TYPHOON_LASO_SEED` is a secret like the viewing and agent keys; every output redacts it.
 
+### Reading a card, and planning a bill (`scripts/cards.js`)
+
+- `card show` needs no id: it lists the reloadable, US and international cards of the agent's own
+  Laso accounts and reads the only one that can pay (`/get-card-data?card_id=`). Several:
+  `CARD_CHOICE` with the list. A list that could not be read is `BALANCE_UNKNOWN`, never "no card".
+- Laso answers a reloadable card with exactly one of `card_details` (cards made with
+  `/create-reloadable-card`), `details_approval` (cards the owner made in another app: the issuer
+  emails them; the approval id is kept in `card-notes.json`, so a retry does not email again) or
+  `details_error`. Its `billing_address` is always null: shops check the address the owner gave at
+  identity verification, which the owner tells the agent once (`reloadable billing`).
+- `card pipe -- <program>` gives the same details to a program's stdin, without the agent's keys in
+  its environment, and removes the number and CVV from what it prints.
+- `reloadable plan` turns a bill (any currency, today's rate plus a margin) into one next command. It
+  prefers the open card, never creates a second one (`CARD_EXISTS`), waits for a top-up under way,
+  and gives no plan while a balance is unknown.
+- A top-up is spendable at `credited`, not at `paid` or `delivered`: `reloadable fund` waits for it.
+- A failed order prints where its money is (`money`), keeps why (`lastFailure`, scrubbed), and, when
+  the bridge was reserved but not sent, how to resume that same order (`resume`, `resumeWhen`).
+
 ## 10. Residual risks
 
 - **A compromised agent holds the wallet keys.** What it can spend is what reached the wallets: each
@@ -259,7 +278,7 @@ A debit card payout's `redemption_url` is printed once and never saved.
   keeps each wallet to its service.
 - **Sepolia.** There is no Privacy Bridge adapter on Sepolia: services can be turned on and
   approvals stored and read, but no purchase can be made there.
-- **Screened proofs.** Every bridge out uses one of the day's screened proofs (`status`:
+- **Screened proofs.** Every bridge out uses two of the day's screened proofs, one to reserve and one to send (`status`:
   `screenedProofsLeftToday`).
 - **Laso is custodial.** Balances, refunds and identity checks are Laso's, per wallet.
 

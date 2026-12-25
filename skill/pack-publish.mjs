@@ -218,7 +218,9 @@ install it yourself (for example with nvm) first.
 - Your transactions go to Typhoon's paymaster, which sends them and pays their gas; vault reads
   go to a Starknet JSON-RPC node (the setup file names both).
 - The agent's keys come from the setup file your human downloads from the Typhoon app; they stay on
-  this machine. Payments are proven locally, so the vault's viewing key never leaves it.
+  this machine, except the vault's viewing key: a private transfer to an address already in the
+  STRK20 pool is proven locally, and every other transaction is sent, with that key, to Typhoon's
+  paymaster, which has it proven by the Starknet Foundation's prover through Starkscan.
 
 ## Updating
 
@@ -239,7 +241,7 @@ github.com/typhoonmixer/typhoon-releases, checks the SHA-256 pinned in
 \`skills/${NAME}/SKILL.md\`, unpacks it into \`${installed}\` and runs its \`install\`. The full skill's
 source is at github.com/${REPO} (\`skills/${NAME}/\`).
 
-Requirements: Node.js 24+, and for proving payments locally a 64-bit Linux, macOS or Windows
+Requirements: Node.js 24+, and for proving private transfers locally a 64-bit Linux, macOS or Windows
 machine with about 4 GB of free memory.
 
 License: MIT (see LICENSE).
