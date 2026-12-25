@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { decryptAgentName, derivePublicKey } from "../src/lib/typhoon/core/index.ts"
-import { FEE_MOVES, createAgentCalls, feeTopUp, depositToAgent, fundVault, registerVault, walletRefusal, type VaultProofParams } from "../src/lib/typhoon/fund.ts"
+import { FEE_MOVES, createAgentCalls, feeTopUp, fundCalls, depositPublicly, depositToAgent, fundVault, registerVault, walletRefusal, type VaultProofParams } from "../src/lib/typhoon/fund.ts"
 import { heldDeposits, waitingAmount } from "../src/lib/typhoon/held-deposit.ts"
 
 const E18 = 10n ** 18n
@@ -23,6 +23,22 @@ test("neither funding nor registration can send tokens or fee top-ups to the vau
   } as unknown as VaultProofParams
   await assert.rejects(fundVault({ ...params, token: TOKEN, amount: E18, registered: false }), /Public funding is disabled/)
   await assert.rejects(registerVault(params), /Public funding is disabled/)
+  assert.equal(sends, 0)
+})
+
+test("a public deposit moves the tokens and approves the pool in one wallet transaction, to a registered agent only", async () => {
+  const calls = fundCalls({ deposits: [{ token: TOKEN, amount: E18 }], vault: VAULT, pool: POOL, chainId: "0x534e5f4d41494e", ownerPrivateKey: OWNER_KEY, ownerNonce: 0n })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].entrypoint, "transfer")
+  assert.deepEqual((calls[0].calldata as string[]).map(BigInt), [VAULT, E18, 0n])
+  assert.equal(BigInt(calls[1].contractAddress), VAULT)
+  let sends = 0
+  const params = {
+    provider: { callContract: async () => ["0x0"] },
+    wallet: { address: "0x123", execute: async () => { sends++ } },
+    vault: VAULT, pool: POOL, registry: REGISTRY, token: TOKEN, amount: E18, registered: true,
+  } as unknown as Parameters<typeof depositPublicly>[0]
+  await assert.rejects(depositPublicly(params), /Finish setting up/)
   assert.equal(sends, 0)
 })
 

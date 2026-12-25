@@ -32,7 +32,7 @@ export type FundStep =
   /** The app asks the wallet for the signature its keys come from (once per tab). */
   | { step: "wallet-keys" }
   /** `alone`: the deposit without the private transfer, which the owner sends next. */
-  | { step: "wallet-send"; alone?: boolean }
+  | { step: "wallet-send"; alone?: boolean; topUp?: string }
   /** Creating an agent: the wallet pays Typhoon's fee for it (`amount`, in STRK, as shown). */
   | { step: "wallet-fee"; amount: string }
   | { step: "sending" }
@@ -391,6 +391,77 @@ async function provingBlockAfter(
     }
   }
   return (await p.provider.getBlockNumber()) - 10
+}
+
+/** The wallet's one transaction of a public deposit: the tokens to the vault, and the vault approving the pool. */
+export function fundCalls(p: {
+  deposits: { token: bigint; amount: bigint }[]
+  vault: bigint
+  pool: bigint
+  chainId: string
+  ownerPrivateKey: bigint
+  ownerNonce: bigint
+}): Call[] {
+  const u256 = (x: bigint) => [h(x & ((1n << 128n) - 1n)), h(x >> 128n)]
+  return [
+    ...p.deposits.map((d) => ({
+      contractAddress: h(d.token),
+      entrypoint: "transfer",
+      calldata: [h(p.vault), ...u256(d.amount)],
+    })),
+    ownerCalls.vaultExecute({
+      chainId: p.chainId,
+      ownerPrivateKey: p.ownerPrivateKey,
+      vault: p.vault,
+      nonce: p.ownerNonce,
+      calls: p.deposits.map((d) => ({
+        contractAddress: h(d.token),
+        entrypoint: "approve",
+        calldata: [h(p.pool), ...u256(d.amount)],
+      })),
+    }),
+  ]
+}
+
+/**
+ * For a wallet that can't make private deposits, and only once the owner accepted what it shows: a
+ * public transfer to the vault, which links the wallet to the agent for good, then made private there
+ * (proven and sent through the paymaster). Tokens an interrupted try left in the vault aren't sent twice.
+ */
+export async function depositPublicly(p: FundParams): Promise<string> {
+  const step = p.onStep ?? (() => {})
+  step({ step: "preparing" })
+  if (!(await getPoolPublicKey(p.provider, p.pool, p.vault))) throw new FundError("Finish setting up this agent first.")
+  const [fee, held] = await Promise.all([getAgentFee(p.provider, p.registry), privateStrk(p)])
+  const isStrk = p.token === STRK
+  const topUp = feeTopUp(held + (isStrk ? p.amount : 0n), fee.amount)
+  const deposits = isStrk
+    ? [{ token: STRK, amount: p.amount + topUp }]
+    : [{ token: p.token, amount: p.amount }, ...(topUp > 0n ? [{ token: STRK, amount: topUp }] : [])]
+  let sentAt: number | undefined
+  if (!(await Promise.all(deposits.map((d) => parked(p, d.token, d.amount)))).every(Boolean)) {
+    for (const d of deposits)
+      if ((await tokenBalance(p.provider, d.token, BigInt(p.wallet.address))) < d.amount)
+        throw new FundError(
+          topUp > 0n
+            ? `Your wallet doesn’t hold enough for this and ${topUp / ONE_STRK} STRK for the agent’s fees.`
+            : "Your wallet doesn’t hold that much of this token."
+        )
+    const calls = fundCalls({ ...p, deposits, ownerNonce: await ownerNonce(p.provider, p.vault) })
+    step({ step: "wallet-send", topUp: topUp > 0n ? `${topUp / ONE_STRK} STRK` : undefined })
+    const { transaction_hash } = await p.wallet.execute(calls)
+    step({ step: "sending" })
+    const receipt = await confirmTransaction(p.provider, transaction_hash)
+    sentAt = Number((receipt as unknown as { block_number: number }).block_number)
+  }
+  try {
+    return await proveAndSettle(p, await provingBlockAfter(p, sentAt, step), fee, step, deposits, false)
+  } catch (e) {
+    if (e instanceof FundError) throw e
+    throw new FundError(
+      "Your tokens reached the agent, but making them usable failed. Add the same amount again in a few minutes to finish: they won’t be sent twice."
+    )
+  }
 }
 
 /** Legacy settlement only, never transfer funds to an agent or register on deposit. */

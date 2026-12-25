@@ -45,6 +45,14 @@ const DEPOSIT_PHASES: Phases = [
   ["Confirm", ["sending", "finishing", "done"]],
 ]
 
+/** A wallet that can't deposit privately: one ordinary transfer, then made private for the agent. */
+const PUBLIC_DEPOSIT_PHASES: Phases = [
+  ["Get ready", ["preparing"]],
+  ["Approve in wallet", ["wallet-send", "wallet-sign"]],
+  ["Make it private", ["sending", "settling-in", "proving"]],
+  ["Confirm", ["finishing", "done"]],
+]
+
 const BNB_DEPOSIT_PHASES: Phases = [
   ["Get ready", ["preparing"]],
   ["Approve in wallet", ["wallet-send", "wallet-sign"]],
@@ -53,7 +61,7 @@ const BNB_DEPOSIT_PHASES: Phases = [
 ]
 
 /** What each deposit step looks like to the owner. */
-function depositText(s: FundStep, agent: string, bnb = false): string {
+function depositText(s: FundStep, agent: string, bnb = false, publicly = false): string {
   if (bnb)
     switch (s.step) {
       case "wallet-send":
@@ -71,6 +79,10 @@ function depositText(s: FundStep, agent: string, bnb = false): string {
     case "wallet-keys":
       return "Confirm in your wallet that it’s you…"
     case "wallet-send":
+      if (publicly)
+        return s.topUp
+          ? `Approve the deposit in your wallet. It includes ${s.topUp} for ${agent}’s fees…`
+          : "Approve the deposit in your wallet…"
       return s.alone
         ? "Approve the deposit into your own private balance in your wallet…"
         : "Approve the STRK20 deposit and private transfer in your wallet…"
@@ -394,7 +406,7 @@ function DepositPanel({ busy }: { busy: boolean }) {
       {funding && (
         <div role="status" aria-live="polite" data-testid="fund-progress">
           {funding.state === "running" ? (
-            <ProgressSteps step={funding.step} phases={bnb ? BNB_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent, bnb)} />
+            <ProgressSteps step={funding.step} phases={bnb ? BNB_DEPOSIT_PHASES : funding.publicly ? PUBLIC_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent, bnb, funding.publicly)} />
           ) : funding.state === "done" ? (
             <Alert variant="success">
               <CircleCheckIcon />
@@ -406,7 +418,25 @@ function DepositPanel({ busy }: { busy: boolean }) {
           ) : (
             <Alert variant="destructive">
               <TriangleAlertIcon />
-              <AlertDescription>{funding.message}</AlertDescription>
+              <AlertDescription>
+                {funding.message}
+                {funding.canGoPublic && token && (
+                  <>
+                    {" "}
+                    You can still deposit, but anyone will be able to see that your wallet funded {funding.agent}, and
+                    that can’t be undone. What {funding.agent} does afterwards stays private. If {funding.agent} is low
+                    on STRK for its fees, your wallet adds some.
+                    <Button
+                      variant="outline"
+                      className="mt-3 w-full text-foreground"
+                      disabled={busy || empty || over}
+                      onClick={() => void t.fundAgent?.(token.address, amount, true)}
+                    >
+                      Deposit {amount.trim()} {symbol} publicly
+                    </Button>
+                  </>
+                )}
+              </AlertDescription>
             </Alert>
           )}
         </div>

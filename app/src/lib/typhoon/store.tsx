@@ -63,6 +63,7 @@ import {
   type NetworkConfig,
   normalizeChainId,
   paymasterUrl,
+  proverUrl,
 } from "./deployments"
 import { ownerSignedOnly, relay } from "./paymaster"
 // The funding flow (and the STRK20 SDK it loads) is fetched only when the owner adds funds.
@@ -375,7 +376,8 @@ export interface TyphoonState {
    * The first time only deposits into the owner's own private balance, so that nothing shows whose agent
    * it is: `heldDeposit` then waits, and calling this again sends it to the agent.
    */
-  fundAgent?: (token: bigint, amount: string) => Promise<void>
+  /** `publicly`: the owner accepted that the deposit links their wallet to the agent. */
+  fundAgent?: (token: bigint, amount: string, publicly?: boolean) => Promise<void>
   /** What waits in the owner's private balance to be sent to the agent, in tokens ("12.5"). */
   heldDeposit?: (token: bigint) => string | undefined
   /** Leaves that deposit in the owner's own private balance instead. */
@@ -398,9 +400,10 @@ interface ForAgent {
 
 export type FundProgress = ForAgent &
   (
-    | { state: "running"; step: FundStep }
+    | { state: "running"; step: FundStep; publicly?: boolean }
     | { state: "done"; amount: string; symbol: string }
-    | { state: "error"; message: string }
+    /** `canGoPublic`: the wallet can't deposit privately, so the page offers a public deposit. */
+    | { state: "error"; message: string; canGoPublic?: boolean }
   )
 
 /** Creating an agent: `created` once its vault exists (a failure after that leaves the agent). */
@@ -2225,19 +2228,20 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
           token,
         })
 
-  async function fundAgent(token: bigint, amountText: string): Promise<void> {
+  async function fundAgent(token: bigint, amountText: string, publicly = false): Promise<void> {
     const vault = session.vault
     const info = session.info
     if (funding?.state === "running" || !session.account || vault === undefined || !info || !settings.pool)
       return
     const symbol = tokenName(`0x${token.toString(16)}`)
     const tag = { vault, agent: vaultName(session.vaultIndex ?? 0) }
-    const fail = (message: string) => {
-      setFunding({ ...tag, state: "error", message })
+    const fail = (message: string, canGoPublic = false) => {
+      setFunding({ ...tag, state: "error", message, canGoPublic })
       setStatus("fund", message, "err")
     }
+    const onStep = (step: FundStep) => setFunding({ ...tag, state: "running", step, publicly })
     setBusy((b) => ({ ...b, fund: true }))
-    setFunding({ ...tag, state: "running", step: { step: "preparing" } })
+    onStep({ step: "preparing" })
     try {
       if (info.agentPublicKey === 0n)
         return fail(
@@ -2266,13 +2270,33 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       const provider = rpc()
       const rpcUrl = rpcUrlOf(provider)
       const viewingKey = session.viewingKey
-      const { channelOpen, depositToAgent } = await import("./fund")
+      const { channelOpen, depositPublicly, depositToAgent } = await import("./fund")
       const [currentOwner, currentChain] = await Promise.all([
         ownerFromWallet(wallet, undefined, true),
         requestChainId(wallet),
       ])
       if (currentOwner !== owner || normalizeChainId(currentChain) !== normalizeChainId(chain))
         return fail("Reconnect the selected wallet on the correct network.")
+      if (publicly) {
+        const account = session.account
+        const seed = await vaultSeed("fund")
+        if (!seed || viewingKey === undefined) return fail("Nothing was sent: the signature was cancelled.")
+        if (session.vault !== vault || session.owner !== owner || settings.chainId !== chain)
+          return fail("Nothing was sent: the selected agent or wallet changed.")
+        const hash = await depositPublicly({
+          provider, rpcUrl, chainId: chain, pool, registry: BigInt(settings.registry), vault, viewingKey,
+          wallet: { address: account.address, execute: (calls) => account.execute(calls) },
+          ownerPrivateKey: ownerKeysFromSeed(seed).ownerKey,
+          proverUrl: proverUrl(), paymasterUrl: paymasterUrl(), registered: true, token, amount, onStep,
+        })
+        const added = formatUnits(amount, decimals)
+        log({ label: `Added ${added} ${symbol}`, kind: "ok", hash, agent: tag.agent })
+        setFunding({ ...tag, state: "done", amount: added, symbol })
+        setStatus("fund", `Added ${added} ${symbol}.`, "ok")
+        toast.success(`${added} ${symbol} added`)
+        await refresh()
+        return
+      }
       const done = await depositToAgent({
         provider, wallet, pool, vault, token, decimals, amount, held,
         viewingPublicKey: info.viewingPublicKey,
@@ -2281,7 +2305,7 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
         stillSelected: () => session.wallet === wallet && session.owner === owner &&
           session.vault === vault && settings.chainId === chain && BigInt(settings.pool) === pool &&
           session.poolPublicKey === info.viewingPublicKey && session.info?.viewingPublicKey === info.viewingPublicKey,
-        onStep: (step) => setFunding({ ...tag, state: "running", step }),
+        onStep,
       })
       const moved = `${formatUnits(done.sent || done.deposited, decimals)} ${symbol}`
       if (done.sent === 0n) {
@@ -2298,7 +2322,8 @@ export function TyphoonProvider({ children }: { children: React.ReactNode }) {
       toast.success(`${moved} added`)
       await refresh()
     } catch (e) {
-      fail(fundErrorText(e))
+      const canGoPublic = !publicly && walletRefusal(e) === "unsupported" && !heldFor(vault, token)?.read()
+      fail(canGoPublic ? "This wallet can’t deposit privately." : fundErrorText(e), canGoPublic)
     } finally {
       setBusy((b) => ({ ...b, fund: false }))
     }
