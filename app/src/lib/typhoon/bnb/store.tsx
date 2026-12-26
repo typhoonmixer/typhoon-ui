@@ -66,6 +66,7 @@ import {
   CREATE_TYPES,
   MARKETS,
   MARKETS_ABI,
+  MULTICALL_ABI,
   NAME_TYPES,
   PAUSE_TYPES,
   type OwnerRelay,
@@ -96,7 +97,6 @@ import {
   openRecord,
   paymentCount,
   readApprovals,
-  refreshPrices,
   sealContacts,
   sealName,
   sealPolicy,
@@ -168,14 +168,14 @@ const GWEI = 1_000_000_000n
 const HISTORY_PAGE = 10
 /** At most this many agent key generations are tried to find the current one. */
 const MAX_GENERATIONS = 512n
-/** The oldest price the contracts take for a trade or an open position (TyphoonMarkets.sol). */
-const MARKET_AGE = 300
 const USDC_DECIMALS = 18
 
 const readProvider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20, cacheTimeout: -1 })
 const read = (address: string, abi: string[]) => new Contract(address, abi, readProvider)
 const registryRead = read(REGISTRY, REGISTRY_ABI)
 const marketsRead = read(MARKETS, MARKETS_ABI)
+/** Multicall3, at the same address on every chain. */
+const multicallRead = read("0xcA11bde05977b3631167028862bE2a173976CA11", MULTICALL_ABI)
 /** Whether the markets keep a price for each token looked up, by its hex address. */
 const pricedTokens = new Map<string, boolean | "loading">([[`0x${BigInt(USDC).toString(16)}`, true]])
 
@@ -230,23 +230,25 @@ async function readTrading(
   const markets = new Map<bigint, MarketView>()
   const markedAt: Record<string, bigint> = {}
   const list = current.positions.map((p) => ({ token: p.token, address: getAddress("0x" + p.token.toString(16).padStart(40, "0")) }))
-  const ages = await Promise.all(list.map((x) => marketsRead.updatedAt(x.address).then(BigInt)))
-  // The contracts give no price older than what a trade accepts: ask for fresh ones first.
-  if (ages.some((at) => Number(at) + MARKET_AGE < Number(now) + 30)) {
-    const { transactionHash } = await refreshPrices().catch(() => ({ transactionHash: undefined }))
-    if (transactionHash) await readProvider.waitForTransaction(transactionHash, 1, 60_000)
-  }
-  await Promise.all(
-    list.map(async ({ token, address }) => {
-      try {
-        const [m, at] = await Promise.all([marketsRead.market(address, 0n), marketsRead.updatedAt(address)])
-        markets.set(token, { markX128: BigInt(m.mark), depthUsd: BigInt(m.depth), hasDepth: m.hasDepth })
-        markedAt[`0x${token.toString(16)}`] = BigInt(at)
-      } catch {
-        // No fresh price: the position is shown at its cost.
-      }
-    })
+  // Prices as the agent's next transaction finds them: brought up to date, then read, in one call that
+  // changes nothing on-chain.
+  const calls = list.flatMap(({ address }) =>
+    (["refresh(address)", "market", "updatedAt"] as const).map((name) => ({
+      target: MARKETS,
+      allowFailure: true,
+      callData: marketsRead.interface.encodeFunctionData(name, name === "market" ? [address, 0n] : [address]),
+    }))
   )
+  const results = calls.length ? await multicallRead.aggregate3.staticCall(calls) : []
+  list.forEach(({ token }, i) => {
+    const [, market, updatedAt] = results.slice(3 * i, 3 * i + 3)
+    // No price at all (a pool too young or gone): the position is shown at its cost.
+    if (!market.success || !updatedAt.success) return
+    const [m] = marketsRead.interface.decodeFunctionResult("market", market.returnData)
+    const [at] = marketsRead.interface.decodeFunctionResult("updatedAt", updatedAt.returnData)
+    markets.set(token, { markX128: BigInt(m.mark), depthUsd: BigInt(m.depth), hasDepth: m.hasDepth })
+    markedAt[`0x${token.toString(16)}`] = BigInt(at)
+  })
   const appliesAt = fullyAppliesAt(record?.rules, savedAt, now)
   return {
     view: tradingView(current, rules, now, markets, USDC_DECIMALS, record && record.pending.kind !== PENDING_NONE ? fill : 0n),

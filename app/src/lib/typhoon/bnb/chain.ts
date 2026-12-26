@@ -54,7 +54,11 @@ export const REGISTRY_ABI = [
   "function leaveApproval(uint256 slot,bytes32[4] sealed)",
   "event Settled(uint256 indexed slot)",
 ]
+export const MULTICALL_ABI = [
+  "function aggregate3(tuple(address target,bool allowFailure,bytes callData)[] calls) payable returns(tuple(bool success,bytes returnData)[])",
+]
 export const MARKETS_ABI = [
+  "function refresh(address token)",
   "function poolOf(address) view returns(address)",
   "function updatedAt(address) view returns(uint256)",
   "function market(address token,uint256 since) view returns(tuple(uint256 mark,uint256 value,uint256 hourAgo,uint256 dailyRange,uint256 depth,bool fullDay,bool hasDepth,uint256 high))",
@@ -161,17 +165,6 @@ export async function relayOwner(body: OwnerRelay): Promise<string> {
       throw new Error("We couldn’t confirm creation. Refresh Agents and check for this agent before trying again.")
     }
     throw new Error("Typhoon couldn’t send this change. Nothing changed; try again.")
-  }
-}
-
-/** Has the paymaster bring every token's prices up to date (it isn't told who needs them). */
-export async function refreshPrices(): Promise<{ transactionHash?: string }> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${BNB_PAYMASTER}/bnb/prices`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
-    const out = (await res.json().catch(() => ({}))) as { ok?: boolean; transactionHash?: string; error?: string }
-    if (res.ok && out.ok) return out
-    if (out.error !== "RELAY_BUSY" || attempt >= 10) throw new Error("Prices couldn’t be brought up to date. Try again in a minute.")
-    await new Promise((r) => setTimeout(r, 3000))
   }
 }
 

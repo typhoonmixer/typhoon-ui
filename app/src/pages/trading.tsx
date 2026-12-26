@@ -172,8 +172,7 @@ function Positions({ snap }: { snap: TradingSnapshot }) {
         </tbody>
       </table>
       <p className="mt-3 text-xs text-muted-foreground">
-        “Worth now” uses the latest price Typhoon kept for each token
-        {Object.keys(snap.markedAt).length ? "" : " (none yet)"}; a position without one counts at its cost.
+        “Worth now” uses the latest price Typhoon has for each token; a position without a recent one counts at its cost.
       </p>
     </div>
   )
