@@ -249,7 +249,7 @@ export function WalletIntro({connect,busy,status}: {
         <div>
           <h1 className="display text-3xl leading-tight sm:text-[2.375rem]">Your private agent wallets</h1>
           <p className="mt-2 max-w-[48ch] text-[0.9375rem] leading-relaxed text-blue-100">
-            {bnb ? "Connect your wallet to set limits on private WBNB transfers and review activity. Use test funds only." : "Connect your wallet to see balances, review transactions and control what each AI agent can do."}
+            {bnb ? "Connect your wallet to see balances, review transactions and control what each AI agent can do. Use test funds only." : "Connect your wallet to see balances, review transactions and control what each AI agent can do."}
           </p>
         </div>
         <Button size="lg" className="h-11 self-start rounded-full bg-white px-5 font-semibold text-slate-950 hover:bg-blue-50" onClick={connect} disabled={busy}>
@@ -268,7 +268,7 @@ export function WalletIntro({connect,busy,status}: {
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-signal/10 text-sm font-semibold text-signal">{i + 1}</span>
                 <div>
                   <h3 className="text-sm font-semibold">{title}</h3>
-                  <p className="mt-0.5 text-[0.8125rem] leading-5 text-muted-foreground">{bnb && i === 1 ? "Set WBNB limits and allowed recipients for private transfers. Trading, DeFi and real-world spending are coming soon." : body}</p>
+                  <p className="mt-0.5 text-[0.8125rem] leading-5 text-muted-foreground">{bnb && i === 1 ? "Set limits in dollars, who it can pay and how it may trade. DeFi and real-world spending are coming soon." : body}</p>
                 </div>
               </li>
             ))}
@@ -284,7 +284,7 @@ export function WalletIntro({connect,busy,status}: {
             Who can see what
           </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            {bnb ? "Use Veil private transfers to fund your agent. Direct WBNB transfers are public." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
+            {bnb ? "Use Veil private transfers to fund your agent. Direct token transfers are public." : "Your vault balance and rules stay private. Public withdrawals reveal the amount and recipient."}
           </p>
         </div>
         <ul className="surface flex flex-col sm:hidden">

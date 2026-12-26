@@ -7,8 +7,7 @@ Guardrails › Trading, follows the agent on the Trading page, and approves the 
 back from a link the agent sends. Nothing here is chain-specific except where marked *(Starknet)*:
 the same rules, layouts and arithmetic carry over to an EVM verifier.
 
-Status: built and tested, **not deployed**. The registry class changes; the vault class does not
-(`0x05fd103f…cb198b`, same as mainnet).
+Status: on Starknet mainnet since 2026-12-21, and on BNB Chain testnet since 2026-12-25 (§10).
 
 | Piece | Where |
 |---|---|
@@ -168,3 +167,42 @@ upgrade), then `set_trading_class` (waits the delay too, since vaults exist).
 - **Oracle pools**: marks are Ekubo averages; a pool moved for 2 minutes moves the mark (the value
   floor uses the slower `value` too for buys).
 - **Approvals cover a token and an amount**, not a price: every hard rule still applies to the buy.
+
+## 10. BNB Chain testnet
+
+The same 16 rules, checks and error codes, in Solidity, inside the proof of every guarded action. The
+contracts were compared with the Cairo ones step by step on a recorded trace of both
+(`EVM-next/contracts/test/TradingTrace.t.sol`, `trading-trace.json`).
+
+| Piece | Where (`EVM-next/`) |
+|---|---|
+| The rules, the record, the arithmetic | `contracts/src/TradingRules.sol`, `TradingBook.sol`, `Packing.sol` |
+| The derive (all guardrails) | `contracts/src/TyphoonRegistry.sol` (`privacyCompute`, `privacyComputeWithdrawal`) |
+| The on-chain half: records, fills, approvals, owner actions | `contracts/src/TyphoonSettle.sol`, called through the registry |
+| Prices and the swap | `contracts/src/TyphoonMarkets.sol` |
+| Test tokens and their markets | `contracts/src/testnet/TestMarket.sol` |
+| Agent side | `typhoon-agentic-wallet-evm/scripts/trading.mjs` (generated from `trading.ts`), `guardrails.mjs` (the words) |
+| Owner side | `app/src/lib/typhoon/bnb/chain.ts`, `store.tsx`, `guardrails.js` |
+
+**A trade is one transaction.** It is Veil's `withdraw_with_compute_derive`: the paid token goes from
+the vault's private notes to `TyphoonMarkets`, the registry swaps it on PancakeSwap V3 for at least the
+`min_out` the proof commits to, and the pool puts what came out in an open private note of the vault.
+The registry writes the record and what the swap really paid (`fill`), which the next derive books. A
+withdrawal is the same derive with a recipient instead of the markets.
+
+**Prices.** `TyphoonMarkets.refresh` reads each token's PancakeSwap V3 pool against the test USDC, from
+the pool's own price history: `mark` over 2 minutes, `value` over 30, the price an hour ago, 24 full
+hourly averages, and the pool's depth. Dollar limits take a price up to an hour old, trades one up to
+5 minutes old, both checked at the proof's block. A changed market waits 2 days. PancakeSwap's own testnet pools are far
+from real prices, so `TestMarket` runs pools for test BTC and ETH and for WBNB, and moves each one to
+its Chainlink price whenever prices are refreshed.
+
+**Approvals.** The owner signs `ApproveTrade(vault, token, maxUsd, expiresAt, number)` (EIP-712) with the
+vault's owner key. It is left on-chain encrypted with the vault's identity key, in a slot only the
+agent recognizes (`leaveApproval`), so nobody can tell whose approval it is, or for what. The derive
+checks the signature; the settle marks it used.
+
+**What differs from Starknet.** The Typhoon fee is 0. The derive returns its record as 18 public words,
+or 72 while trading rules are in force, so whether an agent trades shows in the size of its records;
+which agent it is does not. A trade shows its two tokens and amounts, as any swap does, without the
+vault behind them. DeFi apps and real-world spending are not on BNB Chain yet.

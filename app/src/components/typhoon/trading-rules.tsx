@@ -13,12 +13,19 @@ import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { AddToken } from "@/components/typhoon/add-token"
 import { Section } from "@/components/typhoon/layout"
-import { findKnownToken, isQuoteToken, quoteToken, tradingTokens } from "@/lib/typhoon/networks"
+import { BNB_TOKENS, findKnownToken, isQuoteToken, quoteToken, tradingTokens } from "@/lib/typhoon/networks"
+import { isBnb } from "@/lib/network-choice"
 import { type Draft } from "@/lib/typhoon/guardrails"
 import { networkProtocols } from "@/lib/typhoon/networks"
 import { useTyphoon } from "@/lib/typhoon/store"
 import { defaultTradingDraft, type TradingDraft } from "@/lib/typhoon/trading"
 import { loadTradingDefaults, manualDefaults, selectTokenList, type TokenDefaults } from "@/lib/typhoon/trading-defaults"
+
+/** On BNB Chain testnet the agent starts with the two tokens that have a real market behind them. */
+const bnbDefaults: TokenDefaults = {
+  ...manualDefaults,
+  allow: BNB_TOKENS.filter((k) => k.symbol === "BTC" || k.symbol === "ETH").map((k) => `0x${k.address.toString(16)}`),
+}
 
 type Key = { [K in keyof TradingDraft]-?: TradingDraft[K] extends string ? K : never }[keyof TradingDraft]
 type Flag = { [K in keyof TradingDraft]-?: TradingDraft[K] extends boolean ? K : never }[keyof TradingDraft]
@@ -236,6 +243,7 @@ export function TradingRulesTab() {
   const tr = d.trading
   const who = t.vaultLabel
   const mainnet = t.settings.chainId === "SN_MAIN"
+  const bnb = isBnb(t.settings.chainId)
   const [ranking, setRanking] = useState<TokenDefaults>()
   useEffect(() => {
     if (!mainnet) return
@@ -245,7 +253,7 @@ export function TradingRulesTab() {
     })
     return () => controller.abort()
   }, [mainnet])
-  const defaults = mainnet ? ranking : manualDefaults
+  const defaults = mainnet ? ranking : bnb ? bnbDefaults : manualDefaults
   const swaps = networkProtocols(t.settings.chainId, t.settings.registry)
     .available.filter((p) => p.id === "avnu" || p.id === "ekubo")
     .map((p) => `0x${p.adapter.toString(16)}`)
@@ -262,7 +270,7 @@ export function TradingRulesTab() {
             <FieldContent>
               <FieldLabel htmlFor="trading-on">Let {who} trade</FieldLabel>
               <FieldDescription>
-                It buys tokens with USDC and sells them back to USDC, through a swap app you allow.
+                It buys tokens with USDC and sells them back to USDC, {bnb ? "on PancakeSwap." : "through a swap app you allow."}
               </FieldDescription>
             </FieldContent>
             <Switch
@@ -334,7 +342,7 @@ export function TradingRulesTab() {
               <Toggle
                 k="onlyTrade"
                 label="Trading only"
-                help={`${who} can’t pay anyone, withdraw or send funds anywhere: it can only buy and sell. You take money out from Funding.`}
+                help={`${who} can’t pay anyone, withdraw or send funds anywhere: it can only buy and sell. To take money out, turn this off, then ask it to send the money to you.`}
               />
               <Num
                 k="coolOffHours"

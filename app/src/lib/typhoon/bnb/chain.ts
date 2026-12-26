@@ -1,9 +1,9 @@
 // Typhoon on BNB Chain testnet: the contracts (EVM-next/contracts) and what the owner's browser
 // computes for them. The policy layout is the Cairo one (core/guardrails.ts `encodeGuardrails`),
 // behind one blinding word, sealed with AES-GCM under the agent's viewing key, exactly as the BNB
-// skill seals it (EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs).
+// skill seals it (EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs). What the vault commits to
+// and how records and approvals are hidden is in guardrails.js, the skill's own file.
 import {
-  AbiCoder,
   Signature,
   Wallet,
   ZeroAddress,
@@ -20,6 +20,9 @@ import {
 
 import deployment from "../../bnb-testnet.json" with { type: "json" }
 import { VAULT_KEYS_PURPOSE } from "../core/keys.ts"
+import { decodeSpendState, type SpendState } from "../core/guardrails.ts"
+import { decodeTradingRules, type TradingRecord } from "../core/trading.ts"
+import * as codec from "./guardrails.js"
 
 export const CHAIN_ID = 97n
 export const RPC_URL = "https://bsc-testnet-rpc.publicnode.com"
@@ -27,6 +30,10 @@ export const SCAN = "https://testnet.bscscan.com"
 export const REGISTRY = getAddress(deployment.registryTyphoon)
 export const POOL = getAddress(deployment.pool)
 export const WBNB = getAddress(deployment.token1)
+/** The test dollar trades are paid in, which anyone may take from its faucet. */
+export const USDC = getAddress(deployment.tokens.find((t) => t.symbol === "USDC")!.address)
+/** What it and every other listed token are worth, kept from their PancakeSwap pools. */
+export const MARKETS = getAddress(deployment.marketsTyphoon)
 export const SKILL_SOURCE = "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/main/skills/typhoon-agentic-wallet-evm"
 
 export const REGISTRY_ABI = [
@@ -40,9 +47,17 @@ export const REGISTRY_ABI = [
   "function replacePolicy(address vault,bytes32 commitment,bytes encrypted)",
   "function replacePolicySigned(address vault,bytes32 commitment,bytes encrypted,bytes32[] contacts,bytes signature)",
   "event VaultCreated(address indexed vault,address indexed owner,address indexed agent)",
-  "function record(uint256 slot) view returns(uint256 salt,uint256[11] counters)",
+  "function record(uint256 slot) view returns(uint256 salt,uint256[] words,uint256 fill)",
   "function written(uint256[] slots) view returns(bool[])",
+  "function approval(uint256 slot) view returns(bytes32[4])",
+  "function approvalUsed(uint256 mark) view returns(bool)",
+  "function leaveApproval(uint256 slot,bytes32[4] sealed)",
   "event Settled(uint256 indexed slot)",
+]
+export const MARKETS_ABI = [
+  "function poolOf(address) view returns(address)",
+  "function updatedAt(address) view returns(uint256)",
+  "function market(address token,uint256 since) view returns(tuple(uint256 mark,uint256 value,uint256 hourAgo,uint256 dailyRange,uint256 depth,bool fullDay,bool hasDepth,uint256 high))",
 ]
 export const VAULT_ABI = [
   "function owner() view returns(address)",
@@ -51,6 +66,7 @@ export const VAULT_ABI = [
   "function paused() view returns(bool)",
   "function ownerNonce() view returns(uint256)",
   "function guardrailsVersion() view returns(uint64)",
+  "function guardrailsSavedAt() view returns(uint64)",
   "function policyHash() view returns(bytes32)",
   "function viewingCommitment() view returns(bytes32)",
   "function getName() view returns(bytes32[8])",
@@ -67,6 +83,7 @@ export const TOKEN_ABI = [
   "function allowance(address,address) view returns(uint256)",
   "function approve(address,uint256) returns(bool)",
   "function deposit() payable",
+  "function faucet(address)",
   "function decimals() view returns(uint8)",
   "function symbol() view returns(string)",
 ]
@@ -95,6 +112,16 @@ export const POLICY_TYPES = {
     { name: "version", type: "uint64" },
   ],
 }
+/** One buy the agent's rules hold back, let through (TyphoonRegistry.sol `approvalDigest`). */
+export const APPROVE_TRADE_TYPES = {
+  ApproveTrade: [
+    { name: "vault", type: "address" },
+    { name: "token", type: "address" },
+    { name: "maxUsd", type: "uint256" },
+    { name: "expiresAt", type: "uint256" },
+    { name: "number", type: "uint256" },
+  ],
+}
 
 /** The owner actions a vault checks by signature (TyphoonVault.sol), under the vault's own domain. */
 export const vaultDomain = (vault: string) => ({ ...DOMAIN, verifyingContract: getAddress(vault) })
@@ -112,6 +139,7 @@ export type OwnerRelay =
   | { action: "name"; vault: string; name: string[]; signature: string }
   | { action: "pause"; vault: string; paused: boolean; signature: string }
   | { action: "agent"; vault: string; agent: string; signature: string }
+  | { action: "approval"; slot: string; sealed: string[] }
 
 /** Sends a private owner's signed change through the paymaster; the transaction hash once it succeeded. */
 export async function relayOwner(body: OwnerRelay): Promise<string> {
@@ -136,12 +164,20 @@ export async function relayOwner(body: OwnerRelay): Promise<string> {
   }
 }
 
-const abi = AbiCoder.defaultAbiCoder()
+/** Has the paymaster bring every token's prices up to date (it isn't told who needs them). */
+export async function refreshPrices(): Promise<{ transactionHash?: string }> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${BNB_PAYMASTER}/bnb/prices`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+    const out = (await res.json().catch(() => ({}))) as { ok?: boolean; transactionHash?: string; error?: string }
+    if (res.ok && out.ok) return out
+    if (out.error !== "RELAY_BUSY" || attempt >= 10) throw new Error("Prices couldn’t be brought up to date. Try again in a minute.")
+    await new Promise((r) => setTimeout(r, 3000))
+  }
+}
+
 const word = (n: bigint | number | string) => toBeHex(BigInt(n), 32)
 const TYPHOON = 0x545950484f4f4en // 'TYPHOON'
 const MASK_248 = (1n << 248n) - 1n
-const MASK_250 = (1n << 250n) - 1n
-const tag = (text: string) => BigInt(hexlify(toUtf8Bytes(text)))
 
 // ---- Keys from the owner's one connect signature (the Starknet app's `signVaultKeySeed`) ----
 
@@ -249,8 +285,8 @@ async function aes(material: string, usage: KeyUsage[]): Promise<CryptoKey> {
 }
 const policyKey = (k: bigint) => keccak256(concat([word(TYPHOON), word(0x504f4c494359n), word(k)])) // 'POLICY'
 
-/** The vault's policy commitment: `keccak256(abi.encode(uint256[] envelope))`. */
-export const policyCommitment = (envelope: bigint[]): string => keccak256(abi.encode(["uint256[]"], [envelope]))
+/** The vault's policy commitment, over the short form the agent's proofs are given. */
+export const policyCommitment = (envelope: bigint[]): string => word(codec.policyHash(envelope))
 
 /** Seals Cairo policy words under the viewing key: [commitment, iv ‖ ciphertext ‖ tag]. */
 export async function sealPolicy(k: bigint, words: bigint[]): Promise<{ commitment: string; encrypted: string; envelope: bigint[] }> {
@@ -281,25 +317,73 @@ export async function openPolicy(k: bigint, commitment: string, encrypted: strin
   return envelope.slice(1)
 }
 
-// ---- The spend record (Guardrails.sol `slotOf`, `seal`, `mask`) ----
+// ---- The agent's records ----
 //
-// As on Starknet, each payment writes one encrypted record in a slot of its own. Nothing on-chain
+// As on Starknet, each transaction writes one encrypted record in a slot of its own. Nothing on-chain
 // ties a slot to its agent: this tab computes the slots from the viewing key.
 
-const hash248 = (...words: bigint[]) => BigInt(keccak256(concat(words.map(word)))) & MASK_248
-
 /** The key Veil's pool hands the registry for this vault: as secret as the viewing key it hashes. */
-export const identityKeyOf = (k: bigint, vault: string): bigint =>
-  BigInt(keccak256(concat([tag("VEIL_IDENTITY_KEY"), BigInt(vault), k, BigInt(REGISTRY)].map(word)))) & MASK_250
+export const identityKeyOf = (k: bigint, vault: string): bigint => codec.identityKey(vault, k, REGISTRY)
 
-/** The slot of the agent's payment `index` (0 the first). */
-export const slotOf = (identityKey: bigint, index: bigint): bigint => hash248(tag("TY_SLOT"), CHAIN_ID, identityKey, index)
+/** The slot of the agent's transaction `index` (0 the first). */
+export const slotOf = (identityKey: bigint, index: bigint): bigint => codec.slotOf(identityKey, CHAIN_ID, index)
 
-/** Payment `index`'s record in the clear: [proving block, count, four (token, spent) pairs, other spend]. */
-export function openRecord(identityKey: bigint, index: bigint, salt: bigint, counters: bigint[]): bigint[] {
-  const used = counters.map((c, i) => c ^ hash248(tag("TY_MASK"), CHAIN_ID, identityKey, index, salt, BigInt(i)))
-  if (salt === 0n || hash248(tag("TY_SEAL"), CHAIN_ID, identityKey, index, ...used) !== salt) throw new Error("TY_RECORD")
-  return used
+/** What an agent's record says: its spending, and its trading while trading rules are in force. */
+export interface AgentRecord {
+  state: SpendState
+  trading?: TradingRecord
+}
+
+/** Transaction `index`'s record, opened and checked. */
+export function openRecord(identityKey: bigint, index: bigint, salt: bigint, masked: bigint[]): AgentRecord {
+  const words = codec.openRecord(identityKey, CHAIN_ID, index, salt, masked)
+  const state = decodeSpendState(words.slice(0, codec.COUNTERS))
+  if (words.length === codec.COUNTERS) return { state }
+  const { ruleWords, ...book } = codec.decodeBook(words.slice(codec.COUNTERS))
+  return { state, trading: { ...book, rules: decodeTradingRules(ruleWords).rules } }
+}
+
+// ---- The owner's approvals of buys the trading rules hold back ----
+
+/** How long one counts: the agent buys right after it, and prices move. */
+export const APPROVAL_SECONDS = 30n * 60n
+
+/** The owner's approvals of this agent, in order; the last place found free is `free`. */
+export async function readApprovals(
+  identityKey: bigint,
+  sealed: (slot: bigint) => Promise<string[]>,
+  used: (mark: bigint) => Promise<boolean>
+): Promise<{ approvals: { token: bigint; maxUsd: bigint; expiresAt: bigint; used: boolean }[]; free: bigint }> {
+  const approvals: { token: bigint; maxUsd: bigint; expiresAt: bigint; used: boolean }[] = []
+  for (let from = 0n; ; from += 8n) {
+    const batch = await Promise.all(
+      Array.from({ length: 8 }, async (_, i) => {
+        const n = from + BigInt(i)
+        const words = (await sealed(codec.approvalSlot(identityKey, CHAIN_ID, n))).map(BigInt)
+        if (words[0] === 0n) return null
+        const open = codec.openApproval(identityKey, CHAIN_ID, n, words)
+        return open ? { ...open, used: await used(codec.approvalMark(identityKey, CHAIN_ID, n)) } : undefined
+      })
+    )
+    const end = batch.indexOf(null)
+    for (const a of end < 0 ? batch : batch.slice(0, end)) if (a) approvals.push(a)
+    if (end >= 0) return { approvals, free: from + BigInt(end) }
+  }
+}
+
+/** Approval `n` of a buy of `token` for up to `maxUsd`, signed, as it is left for the agent. */
+export async function sealTradeApproval(
+  identityKey: bigint,
+  n: bigint,
+  a: { vault: string; token: bigint; maxUsd: bigint; expiresAt: bigint },
+  sign: (message: Record<string, unknown>) => Promise<string>
+): Promise<{ slot: string; sealed: string[] }> {
+  const token = getAddress(toBeHex(a.token, 20))
+  const signature = Signature.from(
+    await sign({ vault: getAddress(a.vault), token, maxUsd: a.maxUsd, expiresAt: a.expiresAt, number: n })
+  )
+  const sealed = codec.sealApproval(identityKey, CHAIN_ID, n, { ...a, r: signature.r, s: signature.s, v: signature.v })
+  return { slot: word(codec.approvalSlot(identityKey, CHAIN_ID, n)), sealed: sealed.map(word) }
 }
 
 /**

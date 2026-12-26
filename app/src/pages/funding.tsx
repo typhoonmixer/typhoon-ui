@@ -61,11 +61,11 @@ const BNB_DEPOSIT_PHASES: Phases = [
 ]
 
 /** What each deposit step looks like to the owner. */
-function depositText(s: FundStep, agent: string, bnb = false, publicly = false): string {
+function depositText(s: FundStep, agent: string, symbol: string, bnb = false, publicly = false): string {
   if (bnb)
     switch (s.step) {
       case "wallet-send":
-        return "Approve the WBNB in your wallet…"
+        return `Approve the ${symbol} in your wallet…`
       case "wallet-sign":
         return "Sign in your wallet to keep it private…"
       case "proving":
@@ -285,6 +285,8 @@ function DepositPanel({ busy }: { busy: boolean }) {
   const running = funding?.state === "running"
   const bnb = isBnb(t.settings.chainId)
   const name = t.vaultLabel
+  // Every test token but WBNB, which is wrapped from the wallet's own test BNB, is free once a day.
+  const free = bnb && token && token.symbol !== "WBNB" && !waiting ? t.takeTestTokens : undefined
   return (
     <div className="surface flex flex-col gap-5 p-5 sm:p-6" data-testid="fund-card">
       <div className="flex flex-col">
@@ -399,14 +401,34 @@ function DepositPanel({ busy }: { busy: boolean }) {
           {waiting
             ? `Your deposit is in your own private balance. Send it now, or come back later: the more time passes, the harder it is to connect your wallet with ${name}.`
             : bnb
-              ? `Your WBNB goes into your own private balance, then privately to ${name}. The first time, you send it as a second step, so nothing connects your wallet with ${name}. Your wallet and the deposit amount are public. Typhoon pays the network fee for the private steps.`
+              ? `Your ${symbol} goes into your own private balance, then privately to ${name}. The first time, you send it as a second step, so nothing connects your wallet with ${name}. Your wallet and the deposit amount are public. Typhoon pays the network fee for the private steps.`
               : `Your tokens go into your wallet’s own private balance, then privately to ${name}. The first time, you approve the two separately, so nothing connects your wallet with ${name}. Your wallet and the deposit amount are public. Check your wallet’s fees before approving.`}
         </p>
       </div>
+      {free && token && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3">
+          <p className="text-[0.8125rem] text-muted-foreground">
+            Need test {symbol}? Your wallet can get some free once a day.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || t.busy.fund}
+            onClick={() =>
+              void free(token.address)
+                .then(() => t.walletBalance?.(token.address))
+                .then((value) => setBalance({ key: balanceKey, value }))
+            }
+          >
+            {t.busy.fund && !busy && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" data-icon="inline-start" />}
+            Get test {symbol}
+          </Button>
+        </div>
+      )}
       {funding && (
         <div role="status" aria-live="polite" data-testid="fund-progress">
           {funding.state === "running" ? (
-            <ProgressSteps step={funding.step} phases={bnb ? BNB_DEPOSIT_PHASES : funding.publicly ? PUBLIC_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent, bnb, funding.publicly)} />
+            <ProgressSteps step={funding.step} phases={bnb ? BNB_DEPOSIT_PHASES : funding.publicly ? PUBLIC_DEPOSIT_PHASES : DEPOSIT_PHASES} text={depositText(funding.step, funding.agent, symbol, bnb, funding.publicly)} />
           ) : funding.state === "done" ? (
             <Alert variant="success">
               <CircleCheckIcon />
@@ -533,7 +555,7 @@ const DEPOSIT_NEXT: [string, string][] = [
 ]
 
 const BNB_DEPOSIT_NEXT: [string, string][] = [
-  ["You approve in your wallet", "The WBNB, then a signature for each private step."],
+  ["You approve in your wallet", "The tokens, then a signature for each private step."],
   ["Your funds are made private", "Your browser makes the proof in a small window, and they wait in your own private balance."],
   ["They go to the agent privately", "The first time, you send them as a second step, now or later, so nothing connects your wallet with the agent."],
   ["Ready to spend", "Only within the guardrails you set."],

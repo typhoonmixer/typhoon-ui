@@ -4,13 +4,13 @@
 //
 //   register   once per wallet: the owner's Veil viewing key (ownerVeilKeyOf, from the connect
 //              signature) goes on the pool, so the owner can hold private notes
-//   deposit    the pool pulls WBNB from the owner's wallet into a note only the owner can spend
+//   deposit    the pool pulls the token from the owner's wallet into a note only the owner can spend
 //              (public: the wallet and the amount, as any deposit)
 //   transfer   the owner's note is spent into a note for the agent's vault (private: the sender and
 //              the amount are hidden; the first one opens a channel, which publishes the vault)
 //
 // Right after the owner's deposit, that first transfer would show whose agent it is. So the first
-// funding of an agent stops at the deposit: the WBNB waits in the owner's own private balance
+// funding of an agent stops at the deposit: the money waits in the owner's own private balance
 // (../held-deposit.ts), and the owner sends it whenever they like. Later fundings do both at once:
 // an open channel publishes nobody.
 //
@@ -140,6 +140,8 @@ export interface FundFromWallet {
   /** The connect signature's seed (`extra.seedHex`). */
   root: string
   vault: string
+  /** What the agent gets. WBNB is also wrapped from the wallet's BNB when it holds too little of it. */
+  token: { address: string; symbol: string; decimals: number }
   amount: bigint
   /** Remembers what is private for this agent and not sent yet. */
   held: HeldStore
@@ -163,7 +165,7 @@ async function channelOpen(reader: PoolReader, owner: bigint, k: bigint, vault: 
 }
 
 /**
- * Brings `amount` WBNB from the owner's wallet to the agent's private balance. `sent` is what reached
+ * Brings `amount` of the token from the owner's wallet to the agent's private balance. `sent` is what reached
  * the agent: 0 the first time, when the amount is only deposited and waits in the owner's own private
  * balance (`held`) until this is called again.
  */
@@ -172,6 +174,8 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
   const owner = getAddress(p.owner)
   const vault = getAddress(p.vault)
   const k = ownerVeilKeyOf(p.root)
+  const { symbol, decimals } = p.token
+  const asset = BigInt(p.token.address)
   const check = () => {
     if (!p.stillSelected()) throw new BnbFundError("The agent or wallet changed. Nothing more was sent.")
   }
@@ -195,7 +199,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
   const waiting = p.held.read()
   if (waiting) await caughtUp(waiting.block)
   const reader = await PoolReader.at(rpc, POOL)
-  const balance = await spendableBalance(reader, BigInt(owner), k, BigInt(WBNB))
+  const balance = await spendableBalance(reader, BigInt(owner), k, asset)
   const spare = balance > p.reserved ? balance - p.reserved : 0n
   const need = p.amount > spare ? p.amount - spare : 0n
   if (waiting && need > 0n) {
@@ -203,20 +207,21 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
     p.held.write(spare > 0n ? { ...waiting, amount: spare } : undefined)
     throw new BnbFundError(
       spare > 0n
-        ? `Only ${formatUnits(spare, 18)} WBNB of this deposit is still in your private balance. Enter that amount or less.`
+        ? `Only ${formatUnits(spare, decimals)} ${symbol} of this deposit is still in your private balance. Enter that amount or less.`
         : "This deposit already left your private balance. Check the agent’s balance before adding more."
     )
   }
   if (need > 0n) {
     // One that can't be read counts as closed: then the two are never made together.
     const open = await channelOpen(reader, BigInt(owner), k, BigInt(vault)).catch(() => false)
-    const token = new Contract(WBNB, TOKEN_ABI, p.signer)
-    const wrapped = BigInt(await token.balanceOf(owner))
-    if (wrapped < need) {
+    const token = new Contract(p.token.address, TOKEN_ABI, p.signer)
+    const have = BigInt(await token.balanceOf(owner))
+    if (have < need) {
+      if (asset !== BigInt(WBNB)) throw new BnbFundError(`Your wallet doesn’t have enough ${symbol} for this amount.`)
       const native = await provider.getBalance(owner)
-      if (native < need - wrapped + GAS_RESERVE) throw new BnbFundError("Your wallet doesn’t have enough BNB for this amount and the network fee.")
+      if (native < need - have + GAS_RESERVE) throw new BnbFundError("Your wallet doesn’t have enough BNB for this amount and the network fee.")
       p.onStep({ step: "wallet-send" })
-      await mined(await token.deposit({ value: need - wrapped }))
+      await mined(await token.deposit({ value: need - have }))
       check()
     }
     if (BigInt(await token.allowance(owner, POOL)) < need) {
@@ -226,15 +231,15 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
     }
     const deposit = await settle(p, rpc, {
       name: "deposit",
-      params: { owner: BigInt(owner), pvk: k, token: BigInt(WBNB), amount: need, noteSalt: randomNoteSalt(), subchannelSalt: randomFelt() },
+      params: { owner: BigInt(owner), pvk: k, token: asset, amount: need, noteSalt: randomNoteSalt(), subchannelSalt: randomFelt() },
     })
-    p.held.write({ amount: p.amount, decimals: 18, block: deposit.block })
+    p.held.write({ amount: p.amount, decimals, block: deposit.block })
     check()
     if (!open) {
       p.onStep({ step: "done", hash: deposit.hash })
       return { hash: deposit.hash, sent: 0n }
     }
-  } else if (!waiting) p.held.write({ amount: p.amount, decimals: 18, block: Number(reader.block) })
+  } else if (!waiting) p.held.write({ amount: p.amount, decimals, block: Number(reader.block) })
 
   const transfer: OwnerDerive = {
     name: "private_transfer",
@@ -242,7 +247,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
       sender: BigInt(owner),
       recipient: BigInt(vault),
       pvk: k,
-      token: BigInt(WBNB),
+      token: asset,
       amount: p.amount,
       r: randomFelt(),
       outgoingSalt: randomFelt(),
@@ -255,7 +260,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
   try {
     hash = (await settle(p, rpc, transfer)).hash
   } catch (e) {
-    // The WBNB is in the owner's own private balance, and the page offers to send it.
+    // The money is in the owner's own private balance, and the page offers to send it.
     if (e instanceof BnbFundError && /changed|Stopped/.test(e.message)) throw e
     const code = (e as { code?: unknown; info?: { error?: { code?: unknown } } })?.code
     const cancelled = code === 4001 || code === "ACTION_REJECTED" || (e as { info?: { error?: { code?: unknown } } })?.info?.error?.code === 4001
@@ -264,7 +269,7 @@ export async function fundFromWallet(p: FundFromWallet): Promise<{ hash: string;
       : e instanceof BnbFundError
         ? e.message
         : "The private transfer didn’t go through."
-    throw new BnbFundError(`${reason} Your WBNB is safe in your own private balance: send it whenever you’re ready.`)
+    throw new BnbFundError(`${reason} Your ${symbol} is safe in your own private balance: send it whenever you’re ready.`)
   }
   // What a smaller transfer left stays in the owner's private balance, used first next time.
   p.held.write(undefined)
@@ -294,7 +299,7 @@ const RELAY_ACTION = {
 } as const
 
 /** Where the owner's derives are proved. Typhoon's pool proves under its compute program: the Veil
- *  universe, then the registry and a vault (every vault runs the same code), as the BNB skill's
+ *  universe, then the registry, its prices and a vault (every vault runs the same code), as the BNB skill's
  *  prover manifest. */
 const proveChain = (vault: string): ProveChain => ({
   rpcUrl: PROOF_RPC,
@@ -302,7 +307,7 @@ const proveChain = (vault: string): ProveChain => ({
     chain_id: Number(CHAIN_ID),
     pool: POOL.toLowerCase(),
     universe: deployment.universe,
-    extension: [deployment.registryTyphoon, vault.toLowerCase()],
+    extension: [deployment.registryTyphoon, deployment.marketsTyphoon, vault.toLowerCase()],
     layout: "compute",
   },
 })

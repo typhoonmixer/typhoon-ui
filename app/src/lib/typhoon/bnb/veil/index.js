@@ -8,3 +8,6 @@ export { channelKey, channelMarker, publicViewingKey, viewingKeyScalar } from ".
 export { randomFelt, randomNoteSalt } from "./field.js"
 export { eip1193Signer } from "./authorization.js"
 export { prepareDerive, previewDerive, revertReason } from "./derives.js"
+// What guardrails.js hashes with.
+export { bytesToBigInt, bytesToHex, keccak256, word } from "./field.js"
+export { concatBytes } from "./abi.js"

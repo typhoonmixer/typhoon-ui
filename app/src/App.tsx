@@ -52,7 +52,7 @@ function ComingSoon({ page }: { page: Page }) {
       <PageHeader title={PAGE_TITLES[page]} actions={<Badge variant="secondary">Coming soon</Badge>} />
       <Section title="Coming soon on BNB Chain">
         <p className="text-sm text-muted-foreground">
-          Your agent can already send private WBNB payments within its guardrails. This part of Typhoon comes to BNB Chain next.
+          Your agent can already make private payments, withdraw and trade on BNB Chain within its guardrails. This part of Typhoon comes next.
         </p>
       </Section>
     </div>
@@ -62,7 +62,7 @@ function ComingSoon({ page }: { page: Page }) {
 export function App() {
   const page = usePage()
   const t = useTyphoon()
-  const soon = isBnb(t.settings.chainId) && (BNB_SOON.includes(page) || page === "approve")
+  const soon = isBnb(t.settings.chainId) && BNB_SOON.includes(page)
   const Current = PAGES[page]
   return (
     <AgentSwitchProvider>

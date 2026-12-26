@@ -111,20 +111,9 @@ import {
 } from "@/lib/router"
 import { cn } from "@/lib/utils"
 
-/** True on BNB Chain testnet, where dollar limits, withdrawals, apps, purchases and trading are coming soon. */
+/** True on BNB Chain testnet, where apps and real-world purchases are coming soon. */
 function useBnb(): boolean {
   return isBnb(useTyphoon().settings.chainId)
-}
-/** The BNB derive's calldata must stay under 8 KB: about 80 listed wallets (EVM-next/README.md). */
-const BNB_MAX_RECIPIENTS = 80
-
-/** A section BNB Chain testnet doesn't have yet. */
-function SoonOnBnb({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
-  return (
-    <Section id={id} title={title} actions={<Badge variant="secondary">Coming soon</Badge>}>
-      <p className="text-sm leading-relaxed text-muted-foreground">{children}</p>
-    </Section>
-  )
 }
 
 /** Limits for every token at once, in dollars: the default way to cap an agent. */
@@ -132,7 +121,6 @@ function AllTokenLimits() {
   const t = useTyphoon()
   const d = t.session.draft
   const who = t.vaultLabel
-  const bnb = useBnb()
   const field = (
     id: string,
     label: string,
@@ -160,13 +148,6 @@ function AllTokenLimits() {
       </InputGroup>
     </Field>
   )
-  if (bnb)
-    return (
-      <SoonOnBnb id="limits" title="Spending limit in dollars">
-        Limits in dollars need Typhoon’s price feeds, which come to BNB Chain next. Until then, give {who} a limit
-        for WBNB below.
-      </SoonOnBnb>
-    )
   return (
     <Section
       id="limits"
@@ -433,7 +414,7 @@ function Recipients() {
   const known = new Set(listed.flatMap((r) => (/^0x[0-9a-fA-F]{1,64}$/.test(r.trim()) ? [BigInt(r.trim())] : [])))
   const pasted = bulk === null ? [] : addressesIn(bulk).filter((a) => !known.has(BigInt(a.address)))
   const bnb = useBnb()
-  const most = bnb ? BNB_MAX_RECIPIENTS : MAX_RECIPIENTS
+  const most = MAX_RECIPIENTS
   const room = most - listed.length
   const names = d.recipientNames ?? []
   const limits = d.recipientLimits ?? []
@@ -481,7 +462,7 @@ function Recipients() {
             <FieldDescription>
               {d.enforceAllowlist
                 ? `If hidden instructions in an email, website or post trick ${t.vaultLabel} into paying someone else (a prompt injection), the payment is refused. Only addresses on this list can receive money.`
-                : `Off: ${t.vaultLabel} can pay ${bnb ? "anyone set up for private payments" : "any address in STRK20, and withdraw to any public address if withdrawals are on"}. If hidden instructions in an email or post trick ${t.vaultLabel}, it could pay the attacker, up to your limits. Turn this on to block that.`}
+                : `Off: ${t.vaultLabel} can pay ${bnb ? "anyone set up for private payments" : "any address in STRK20"}, and withdraw to any public address if withdrawals are on. If hidden instructions in an email or post trick ${t.vaultLabel}, it could pay the attacker, up to your limits. Turn this on to block that.`}
             </FieldDescription>
           </FieldContent>
           <Switch
@@ -495,8 +476,8 @@ function Recipients() {
         {d.enforceAllowlist ? (
           <div className="flex flex-col gap-2">
             <p className="text-[0.8125rem] text-muted-foreground">
-              Give a wallet a name and you can tell {t.vaultLabel} to pay it by name: “send {bnb ? "0.01 WBNB" : "20 USDC"} to John”.
-              {!bnb && " Set a most per payment to cap what one payment to that wallet can be worth, in dollars."}
+              Give a wallet a name and you can tell {t.vaultLabel} to pay it by name: “send 20 USDC to John”. Set a
+              most per payment to cap what one payment to that wallet can be worth, in dollars.
             </p>
             {d.recipients.map((r, i) => {
               const invalid = r.trim() !== "" && !/^0x[0-9a-fA-F]{1,64}$/.test(r.trim())
@@ -568,7 +549,7 @@ function Recipients() {
                       </InputGroupButton>
                     </InputGroupAddon>
                   </InputGroup>
-                  {!bnb && <InputGroup className="sm:w-44">
+                  <InputGroup className="sm:w-44">
                     <InputGroupAddon>
                       <InputGroupText>$</InputGroupText>
                     </InputGroupAddon>
@@ -582,7 +563,7 @@ function Recipients() {
                       autoComplete="off"
                       onChange={(e) => setRow(i, "recipientLimits", e.target.value)}
                     />
-                  </InputGroup>}
+                  </InputGroup>
                   </div>
                   {invalid && (
                     <p id={`recipient-${i}-error`} className="text-[0.8125rem] text-destructive">
@@ -666,18 +647,17 @@ function Recipients() {
         <Field orientation="horizontal">
           <FieldContent>
             <FieldLabel htmlFor="withdraw">
-              Allow withdrawals{bnb && <Badge variant="secondary">Coming soon</Badge>}
+              Allow withdrawals
             </FieldLabel>
             <FieldDescription>
               {bnb
-                ? "Withdrawals to public BNB Chain addresses come next. Until then, your agent pays only privately."
+                ? "Lets it withdraw from Veil to public BNB Chain addresses. Withdrawals leave the private pool, so the address and amount are public. Still only addresses on your list if you keep one."
                 : "Lets it withdraw from STRK20 to public Starknet addresses. Withdrawals leave the private pool, so the address and amount are public. Still only addresses on your list if you keep one."}
             </FieldDescription>
           </FieldContent>
           <Switch
             id="withdraw"
-            disabled={bnb}
-            checked={!bnb && d.allowWithdraw}
+            checked={d.allowWithdraw}
             onCheckedChange={(v) =>
               t.updateDraft((x) => void (x.allowWithdraw = v))
             }
@@ -1512,7 +1492,7 @@ function useGuardrailsTab(): [GuardrailsTab, (tab: GuardrailsTab) => void] {
 function Editor() {
   const [chosen, setTab] = useGuardrailsTab()
   const bnb = useBnb()
-  const tab = bnb ? "general" : chosen
+  const tab = bnb && (chosen === "defi" || chosen === "real-world") ? "general" : chosen
   const pendingScroll = useRef<string | null>(null)
   useEffect(() => {
     const id = pendingScroll.current
@@ -1551,7 +1531,7 @@ function Editor() {
           <ShoppingBagIcon />
           Real-world
         </TabsTrigger>
-        <TabsTrigger value="trading" disabled={bnb} title={bnb ? "Coming soon on BNB Chain" : undefined}>
+        <TabsTrigger value="trading">
           <CandlestickChartIcon />
           Trading
         </TabsTrigger>
@@ -1606,7 +1586,7 @@ export function GuardrailsPage() {
         title="Guardrails"
         description={
           isBnb(t.settings.chainId)
-            ? `Set spending limits and trusted wallets for ${ready ? t.vaultLabel : "your agent"}. Apps, purchases and trading are coming soon on BNB Chain.`
+            ? `Set spending limits, trusted wallets and trading rules for ${ready ? t.vaultLabel : "your agent"}. Apps and purchases are coming soon on BNB Chain.`
             : `Set spending limits, trusted wallets, app permissions, purchase approvals and trading rules for ${ready ? t.vaultLabel : "your agent"}.`
         }
         actions={

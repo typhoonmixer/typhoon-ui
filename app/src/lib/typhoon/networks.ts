@@ -193,10 +193,20 @@ const isE2e = (chainId: string, registry: string): boolean => {
   }
 }
 
-/** BNB Chain testnet's one token in Typhoon's Veil pool (EVM-next/deployments/bnb/deployment.json). */
-export const BNB_TOKENS: readonly KnownToken[] = [
-  { symbol: "WBNB", name: "Wrapped BNB (test)", address: BigInt(bnbDeployment.token1), decimals: 18 },
-]
+const BNB_NAMES: Record<string, string> = {
+  WBNB: "Wrapped BNB (test)",
+  USDC: "USD Coin (test)",
+  BTC: "Bitcoin (test)",
+  ETH: "Ether (test)",
+}
+
+/** The tokens of Typhoon's Veil pool on BNB Chain testnet (EVM-next/deployments/bnb/deployment.json). */
+export const BNB_TOKENS: readonly KnownToken[] = bnbDeployment.tokens.map((t) => ({
+  symbol: t.symbol,
+  name: BNB_NAMES[t.symbol],
+  address: BigInt(t.address),
+  decimals: t.decimals,
+}))
 
 /** Tokens the page can offer by name on this network. Empty: the owner pastes an address. */
 export function knownTokens(chainId: string, registry: string): readonly KnownToken[] {
@@ -206,11 +216,12 @@ export function knownTokens(chainId: string, registry: string): readonly KnownTo
 }
 
 /**
- * The token trades are paid in, and sold back to, on this network: USDC on mainnet, tUSD on the
- * Sepolia deployment. Undefined where the page does not know it.
+ * The token trades are paid in, and sold back to, on this network: USDC on mainnet and on BNB Chain
+ * testnet, tUSD on the Sepolia deployment. Undefined where the page does not know it.
  */
 export function quoteToken(chainId: string, registry: string): bigint | undefined {
   if (chainId === "SN_MAIN") return MAINNET.USDC
+  if (chainId === BNB_TESTNET) return BNB_TOKENS.find((t) => t.symbol === "USDC")?.address
   return isE2e(chainId, registry) ? T.tUSD : undefined
 }
 

@@ -840,10 +840,10 @@ in the browser and settled by Typhoon's paymaster (`POST /bnb/settle`, actions `
 ```
 register  register_viewing_key_derive(user = wallet, k_o, ...)   once per wallet
           settle: pool.registerViewingKeySettle   publishes k_o·G for the wallet
-deposit   deposit_derive(owner = wallet, k_o, WBNB, amount, ...)
-          settle: pool.depositSettle              pulls WBNB from the wallet (approved to the pool)
+deposit   deposit_derive(owner = wallet, k_o, token, amount, ...)
+          settle: pool.depositSettle              pulls the token from the wallet (approved to the pool)
                                                   into a note in the wallet's own self-channel
-transfer  private_transfer_derive(sender = wallet, recipient = vault, k_o, WBNB, amount, ...)
+transfer  private_transfer_derive(sender = wallet, recipient = vault, k_o, token, amount, ...)
           settle: pool.privateTransferSettle      spends the wallet's note into a note for the vault
 ```
 
@@ -852,8 +852,9 @@ to threaded wasm (`EVM-next/prover/wasm`, served at `/app/prover/`). It runs in 
 only cross-origin isolated page (SharedArrayBuffer), opened as a small window and driven over a
 same-origin BroadcastChannel, so the app stays unisolated for wallet pop-ups. The private inputs
 (`k_o`, the hints) stay in the browser: the prover reads only public state (`eth_getProof`), and the
-derive is never sent to a node as an `eth_call`. The owner's wallet pays gas only to wrap BNB and
-approve WBNB.
+derive is never sent to a node as an `eth_call`. The token is any the pool lists (WBNB and the test
+USDC, BTC and ETH). The owner's wallet pays gas only to approve it, to wrap BNB when it is WBNB, and to
+take test tokens from their faucet.
 
 What a proof costs the browser, measured on a private transfer (chain reads not included; every
 proof is byte-identical to the native prover's, so the on-chain verifier is the same):
@@ -873,7 +874,7 @@ itself reads.
 
 The three settle in transactions of their own, and the first funding of an agent stops at the deposit,
 as on Starknet: with the transfer seconds behind it, the channel it opens to the vault would show whose
-agent it is. The WBNB waits in the owner's private balance (`typhoon.held.*`) until the owner sends it;
+agent it is. The money waits in the owner's private balance (`typhoon.held.*`) until the owner sends it;
 a transfer that fails leaves it there too. Later fundings do both at once. What is already private is
 used before the wallet is asked for a deposit, except what waits for the owner's other agents.
 
@@ -881,11 +882,12 @@ On both networks, public: the wallet's deposit (its address and the amount) and,
 someone opened a channel to the vault. Hidden: who that was, and what the vault received. The app never
 sends funds to the vault publicly.
 
-On BNB the agent's setup is two proofs: it registers the vault's viewing key, then shields 1 wei of WBNB
-that the paymaster gives the vault (`shieldSettle`). The change of a payment returns to the vault's own
+On BNB the agent's setup is three proofs: it registers the vault's viewing key, then shields 1 wei of
+WBNB and 1 of USDC that the paymaster gives the vault (`shieldSettle`). The change of a payment returns to the vault's own
 channel for the token, and only a deposit of its own opens that channel; private funding never does, and
-without it a payment refuses with `NO_SELF_SUBCHANNEL`. The shield names the vault, as the registration
-does, so it belongs to the setup and never comes right before a payment. Balances in the app are shown
+without it a payment refuses with `NO_SELF_SUBCHANNEL`. The shields name the vault, as the registration
+does, so they belong to the setup and never come right before a payment. BTC and ETH need none until
+the agent sells part of a position; the skill's `open TOKEN` makes that shield. Balances in the app are shown
 in whole gwei, which leaves that wei out.
 
 ## What is public

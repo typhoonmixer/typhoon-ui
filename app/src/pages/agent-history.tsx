@@ -2,6 +2,7 @@ import {
   ArrowLeftRightIcon,
   ArrowUpRightIcon,
   BlocksIcon,
+  CandlestickChartIcon,
   LockKeyholeIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -68,7 +69,11 @@ function Row({ tx }: { tx: AgentTx }) {
   let Icon: typeof SendIcon
   let title: React.ReactNode
   let detail: React.ReactNode
-  if (tx.kind === "app") {
+  if (tx.trade) {
+    Icon = CandlestickChartIcon
+    title = tx.trade === "buy" ? `Bought ${tx.back.map(symbol).join(", ")}` : `Sold ${tx.out.map((o) => symbol(o.token)).join(", ")}`
+    detail = "Its gains stay private"
+  } else if (tx.kind === "app") {
     Icon = BlocksIcon
     title = (tx.adapter !== undefined && protocolName(tx.adapter)) || "An app"
     detail = tx.back.length > 0 ? `Got back ${tx.back.map(symbol).join(", ")}` : null
@@ -289,7 +294,7 @@ export function AgentHistory() {
           </TabsTrigger>
           <TabsTrigger value="apps" className={trigger}>
             <BlocksIcon />
-            DeFi apps
+            {isBnb(t.settings.chainId) ? "Trades" : "DeFi apps"}
             {count("apps") !== undefined && <Count n={count("apps")!} />}
           </TabsTrigger>
         </TabsList>

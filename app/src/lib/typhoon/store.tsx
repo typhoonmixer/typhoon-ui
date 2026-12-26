@@ -384,6 +384,8 @@ export interface TyphoonState {
   keepDeposit?: (token: bigint) => void
   /** How much of `token` the connected wallet holds, in tokens ("12.5"); undefined if unreadable. */
   walletBalance?: (token: bigint) => Promise<string | undefined>
+  /** Puts free test tokens in the owner's wallet, once a day (BNB Chain testnet). */
+  takeTestTokens?: (token: bigint) => Promise<void>
   /** Whether wallet deposits are available on this network. */
   canFund: boolean
   /** Clears a finished or failed funding from the page. */

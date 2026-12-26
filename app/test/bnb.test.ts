@@ -27,9 +27,11 @@ import {
   viewingCommitment,
   viewingKeyOf,
 } from "../src/lib/typhoon/bnb/chain.ts"
-import { decodeGuardrails, encodeGuardrails } from "../src/lib/typhoon/core/guardrails.ts"
+import { decodeGuardrails, decodeSpendState, encodeGuardrails } from "../src/lib/typhoon/core/guardrails.ts"
 // The BNB skill's own decoding: what the agent reads must be what the app sealed.
 import * as skill from "../../EVM-next/typhoon-agentic-wallet-evm/scripts/wallet.mjs"
+
+import * as codec from "../../EVM-next/typhoon-agentic-wallet-evm/scripts/guardrails.mjs"
 
 const { decryptPolicy, limits } = skill
 
@@ -127,13 +129,14 @@ test("a payment's slot and record are the same in the app and in the BNB skill, 
   const id = identityKeyOf(k, vault)
   assert.equal(id, skill.identityKey(vault, k, REGISTRY))
   const used = [960_000n, 2n, BigInt(WBNB), 3n * 10n ** 15n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]
-  // Sealed as Guardrails.sol does: the salt is a keyed hash of the counters, each mask is keyed too.
+  // Sealed as Guardrails.sol does: the salt is a keyed hash of the counters, and one key masks each word.
   const cut = (1n << 248n) - 1n
   const word = (text: string) => BigInt("0x" + Buffer.from(text).toString("hex"))
-  const salt = skill.digest(word("TY_SEAL"), CHAIN_ID, id, 1n, ...used) & cut
-  const masked = used.map((u, i) => u ^ (skill.digest(word("TY_MASK"), CHAIN_ID, id, 1n, salt, BigInt(i)) & cut))
-  assert.deepEqual(openRecord(id, 1n, salt, masked), used)
-  assert.deepEqual(skill.openRecord(id, CHAIN_ID, 1n, [salt, ...masked]), used)
+  const salt = skill.digest(word("TY_SEAL"), CHAIN_ID, id, 1n, skill.digest(...used)) & cut
+  const key = skill.digest(word("TY_MASK"), CHAIN_ID, id, 1n, salt)
+  const masked = used.map((u, i) => u ^ (skill.digest(key, BigInt(i)) & cut))
+  assert.deepEqual(openRecord(id, 1n, salt, masked), { state: decodeSpendState(used) })
+  assert.deepEqual(codec.openRecord(id, CHAIN_ID, 1n, salt, masked), used)
   assert.equal(slotOf(id, 1n), skill.slotOf(id, CHAIN_ID, 1n))
   assert.notEqual(slotOf(id, 1n), slotOf(id, 2n))
   assert.notEqual(slotOf(id, 1n), slotOf(identityKeyOf(k + 1n, vault), 1n))

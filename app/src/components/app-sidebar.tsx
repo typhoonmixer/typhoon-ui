@@ -180,7 +180,7 @@ function NetworkLine() {
 }
 
 /** What BNB Chain testnet doesn’t have yet: shown in the sidebar as "Coming soon". */
-export const BNB_SOON: readonly Page[] = ["positions", "spending", "trading"]
+export const BNB_SOON: readonly Page[] = ["positions", "spending"]
 
 export function AppSidebar({ current }: { current: Page }) {
   const t = useTyphoon()

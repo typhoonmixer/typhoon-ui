@@ -7,7 +7,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { CURVE } from "@scure/starknet"
 import { FetchRequest, JsonRpcProvider, Wallet, dataSlice, getBytes, id, toUtf8Bytes } from "ethers"
-import { BNB_PAYMASTER, POOL, RPC_URL, WBNB, ownerVeilKeyOf } from "../src/lib/typhoon/bnb/chain.ts"
+import { BNB_PAYMASTER, POOL, RPC_URL, USDC, WBNB, ownerVeilKeyOf } from "../src/lib/typhoon/bnb/chain.ts"
 import { BnbFundError, fundFromWallet } from "../src/lib/typhoon/bnb/fund.ts"
 import * as veil from "../src/lib/typhoon/bnb/veil/crypto.js"
 import { decodeDerive } from "../src/lib/typhoon/bnb/veil/derives.js"
@@ -17,7 +17,6 @@ import { heldDeposits } from "../src/lib/typhoon/held-deposit.ts"
 
 const word = (x: bigint) => x.toString(16).padStart(64, "0")
 const hex = (x: bigint) => `0x${x.toString(16)}`
-const TOKEN = BigInt(WBNB)
 const WEI = 10n ** 18n
 const cents = (n: bigint) => (n * WEI) / 100n
 
@@ -29,14 +28,15 @@ const GETTERS = [
 const NAMES = new Map(GETTERS.map((g) => [id(g).slice(0, 10), g.split("(")[0]]))
 
 /** A Veil pool in memory, the nodes and the paymaster in front of it, and whom each settle publishes. */
-function world() {
+function world(asset = { address: WBNB, symbol: "WBNB", decimals: 18 }) {
+  const TOKEN = BigInt(asset.address)
   const state = new Map<string, bigint[]>()
   const at = (name: string, ...keys: bigint[]) => `${name}:${keys.join(",")}`
   const put = (name: string, keys: bigint[], ...value: bigint[]) => void state.set(at(name, ...keys), value)
   const get = (name: string, ...keys: bigint[]) => state.get(at(name, ...keys)) ?? []
   const settles: { action: string; names: bigint[] }[] = []
   let block = 1000
-  const flags = { refuse: undefined as string | undefined, blindChannels: false }
+  const flags = { refuse: undefined as string | undefined, blindChannels: false, poor: false }
 
   /** Opens the channel `sender` -> `recipient`: the pool lists it under the recipient's address. */
   function openChannel(sender: bigint, k: bigint, recipient: bigint, index: bigint, outgoing: bigint, r: bigint) {
@@ -95,8 +95,8 @@ function world() {
 
   function call(to: string, data: string): string {
     const args = data.slice(10).match(/.{64}/g)?.map((x) => BigInt("0x" + x)) ?? []
-    // The wallet has WBNB, approved to the pool: the flow asks it only for signatures.
-    if (BigInt(to) === TOKEN) return "0x" + word(1000n * WEI)
+    // The wallet has the token, approved to the pool: the flow asks it only for signatures.
+    if (BigInt(to) === TOKEN) return "0x" + word(flags.poor ? 1n : 1000n * WEI)
     assert.equal(BigInt(to), BigInt(POOL))
     const name = NAMES.get(dataSlice(data, 0, 4))
     assert(name, `the pool has no ${dataSlice(data, 0, 4)}`)
@@ -170,6 +170,7 @@ function world() {
         owner: wallet.address,
         root,
         vault: "0x" + vault.toString(16).padStart(40, "0"),
+        token: asset,
         amount,
         held: heldFor(vault),
         reserved: agents.reduce((sum, a) => (a.address === vault ? sum : sum + (heldFor(a.address).read()?.amount ?? 0n)), 0n),
@@ -266,4 +267,16 @@ test("a transfer that fails keeps the deposit waiting, and one that already left
   assert.match(gone.error.message, /already left your private balance/)
   assert.deepEqual(gone.actions, [])
   assert.equal(held.read(), undefined)
+})
+
+test("any listed token is funded the same way, and only WBNB is wrapped from the wallet's BNB", async () => {
+  const w = world({ address: USDC, symbol: "USDC", decimals: 18 })
+  assert.deepEqual((await w.fund(0, cents(500n))).actions, ["register_viewing_key", "deposit"])
+  assert.deepEqual((await w.fund(0, cents(500n))).actions, ["private_transfer"])
+  assert.equal(await w.agentPrivate(0), cents(500n))
+  w.flags.poor = true
+  const short = await w.fund(0, cents(100n))
+  assert(short.error instanceof BnbFundError)
+  assert.match(short.error.message, /enough USDC/)
+  assert.deepEqual(short.actions, [])
 })

@@ -1,13 +1,14 @@
 // The app's store on BNB Chain testnet: the same `TyphoonState` the Starknet store gives the pages
 // (store.tsx), read from and written to Typhoon's BNB contracts (EVM-next/contracts). The pages are
-// the same on both networks; what BNB can't do yet (dollar limits, apps, real-world purchases,
-// trading) the pages show as "Coming soon" (`isBnb`). A private agent is owned by a key derived from
+// the same on both networks; what BNB can't do yet (apps, real-world purchases) the pages show as
+// "Coming soon" (`isBnb`). A private agent is owned by a key derived from
 // the connect signature (`ownerWalletOf`): it signs every change and the paymaster sends it, so the
 // owner's wallet never appears on-chain.
 import * as React from "react"
 import {
   BrowserProvider,
   Contract,
+  Interface,
   JsonRpcProvider,
   ZeroAddress,
   type Wallet,
@@ -21,7 +22,19 @@ import { toast } from "sonner"
 
 import { type AvatarCode, decodeProfile, defaultAvatar, encodeProfile } from "@/lib/agent-profile"
 import { BNB_TESTNET } from "@/lib/network-choice"
-import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails, type SpendState } from "../core/guardrails.ts"
+import { decodeGuardrails, decodeSpendState, encodeGuardrails, type Guardrails } from "../core/guardrails.ts"
+import {
+  type MarketView,
+  type TradeApprovalRequest,
+  type TradingRecord,
+  type TradingRules,
+  PENDING_NONE,
+  PENDING_SELL,
+  effectiveRules,
+  freshRecord,
+  fullyAppliesAt,
+  tradingView,
+} from "../core/trading.ts"
 import { computeLimits } from "../core/limits.ts"
 import type { Contact } from "../core/contacts.ts"
 import type { KeySeed } from "../core/keys.ts"
@@ -29,7 +42,7 @@ import { BLOCKS_PER_DAY, type Draft, defaultDraft, draftToContacts, draftToGuard
 import { download, setupFileName } from "../format"
 import { type AgentTx, spentBetween } from "../history"
 import { heldDeposits, waitingAmount } from "../held-deposit"
-import { findKnownToken } from "../networks"
+import { BNB_TOKENS, findKnownToken } from "../networks"
 import {
   type ActivityEntry,
   type AgentAction,
@@ -39,6 +52,7 @@ import {
   type Status,
   type StatusKey,
   type TokenLookup,
+  type TradingSnapshot,
   type TyphoonState,
   type VaultEntry,
   TyphoonContext,
@@ -46,7 +60,12 @@ import {
 } from "../store"
 import {
   AGENT_TYPES,
+  APPROVAL_SECONDS,
+  APPROVE_TRADE_TYPES,
+  type AgentRecord,
   CREATE_TYPES,
+  MARKETS,
+  MARKETS_ABI,
   NAME_TYPES,
   PAUSE_TYPES,
   type OwnerRelay,
@@ -65,6 +84,7 @@ import {
   RPC_URL,
   TOKEN_ABI,
   TYPHOON_PROGRAM,
+  USDC,
   VAULT_ABI,
   WBNB,
   agentWalletOf,
@@ -75,9 +95,12 @@ import {
   openPolicy,
   openRecord,
   paymentCount,
+  readApprovals,
+  refreshPrices,
   sealContacts,
   sealName,
   sealPolicy,
+  sealTradeApproval,
   rsOf,
   seedFromRS,
   seedOf,
@@ -145,20 +168,94 @@ const GWEI = 1_000_000_000n
 const HISTORY_PAGE = 10
 /** At most this many agent key generations are tried to find the current one. */
 const MAX_GENERATIONS = 512n
-/** The derive's calldata must stay under 8 KB: about 80 listed wallets (EVM-next/README.md). */
-const MAX_BNB_RECIPIENTS = 80
+/** The oldest price the contracts take for a trade or an open position (TyphoonMarkets.sol). */
+const MARKET_AGE = 300
+const USDC_DECIMALS = 18
 
 const readProvider = new JsonRpcProvider(RPC_URL, 97, { staticNetwork: true, batchMaxCount: 20, cacheTimeout: -1 })
 const read = (address: string, abi: string[]) => new Contract(address, abi, readProvider)
 const registryRead = read(REGISTRY, REGISTRY_ABI)
+const marketsRead = read(MARKETS, MARKETS_ABI)
+/** Whether the markets keep a price for each token looked up, by its hex address. */
+const pricedTokens = new Map<string, boolean | "loading">([[`0x${BigInt(USDC).toString(16)}`, true]])
 
 /** The agent's payments so far, counted on the registry by the slots only its viewing key gives. */
 const countPayments = (identityKey: bigint): Promise<bigint> =>
   paymentCount(async (indices) => [...(await registryRead.written(indices.map((i) => slotOf(identityKey, i))))])
-/** Payment `index`'s spend record, opened. */
-async function readRecord(identityKey: bigint, index: bigint): Promise<SpendState> {
-  const [salt, counters] = await registryRead.record(slotOf(identityKey, index))
-  return decodeSpendState(openRecord(identityKey, index, BigInt(salt), [...counters].map(BigInt)))
+/** Transaction `index`'s record, opened, and what its trade really brought. */
+async function readRecord(identityKey: bigint, index: bigint): Promise<AgentRecord & { fill: bigint }> {
+  const [salt, words, fill] = await registryRead.record(slotOf(identityKey, index))
+  return { ...openRecord(identityKey, index, BigInt(salt), [...words].map(BigInt)), fill: BigInt(fill) }
+}
+/** What a transaction's own record says of the trade it made, if it was one. */
+function tradeRow(previous: AgentRecord, record: AgentRecord): Partial<AgentTx> {
+  const p = record.trading?.pending
+  if (!p || p.kind === PENDING_NONE) return {}
+  if (p.kind === PENDING_SELL) return { kind: "app", trade: "sell", out: [{ token: p.token, amount: p.amount, decimals: tokenDecimals(p.token) }], back: [BigInt(USDC)] }
+  const cost = (r: AgentRecord) => r.trading?.positions.find((x) => x.token === p.token)?.cost ?? 0n
+  // Costs are in dollars of 6 decimals.
+  const paid = (cost(record) - cost(previous)) * 10n ** BigInt(USDC_DECIMALS - 6)
+  return { kind: "app", trade: "buy", out: paid > 0n ? [{ token: BigInt(USDC), amount: paid, decimals: USDC_DECIMALS }] : [], back: [p.token] }
+}
+
+const SETTLE = new Interface(["function withdrawWithComputeSettle(uint256[] facts,uint256[] payload,bytes rest)"])
+/** A withdrawal's public side, from its transaction: the token, the amount and who received it. */
+function withdrawalRow(data: string): Partial<AgentTx> {
+  if (!data.startsWith(SETTLE.getFunction("withdrawWithComputeSettle")!.selector)) return {}
+  const [, payload] = SETTLE.decodeFunctionData("withdrawWithComputeSettle", data)
+  const token = BigInt(payload[3])
+  return { kind: "wallet", to: BigInt(payload[5]), out: [{ token, amount: BigInt(payload[4]), decimals: tokenDecimals(token) }] }
+}
+
+const GENESIS = (): AgentRecord & { fill: bigint } => ({ state: decodeSpendState(Array(11).fill(0n)), fill: 0n })
+
+/**
+ * The trading agent's standing: its record under the rules in force, at the kept prices, its last
+ * trade booked at `fill`, as the agent's next transaction books it (as store.tsx `readTrading`).
+ */
+async function readTrading(
+  vault: string,
+  saved: TradingRules | undefined,
+  record: TradingRecord | undefined,
+  fill: bigint
+): Promise<TradingSnapshot | undefined> {
+  const [block, savedAt] = await Promise.all([
+    readProvider.getBlock("latest"),
+    read(vault, VAULT_ABI).guardrailsSavedAt().then(BigInt),
+  ])
+  const now = BigInt(block!.timestamp)
+  const rules = effectiveRules(record?.rules, saved, savedAt, now)
+  if (!rules) return undefined
+  const current = record ?? freshRecord(rules, now)
+  const markets = new Map<bigint, MarketView>()
+  const markedAt: Record<string, bigint> = {}
+  const list = current.positions.map((p) => ({ token: p.token, address: getAddress("0x" + p.token.toString(16).padStart(40, "0")) }))
+  const ages = await Promise.all(list.map((x) => marketsRead.updatedAt(x.address).then(BigInt)))
+  // The contracts give no price older than what a trade accepts: ask for fresh ones first.
+  if (ages.some((at) => Number(at) + MARKET_AGE < Number(now) + 30)) {
+    const { transactionHash } = await refreshPrices().catch(() => ({ transactionHash: undefined }))
+    if (transactionHash) await readProvider.waitForTransaction(transactionHash, 1, 60_000)
+  }
+  await Promise.all(
+    list.map(async ({ token, address }) => {
+      try {
+        const [m, at] = await Promise.all([marketsRead.market(address, 0n), marketsRead.updatedAt(address)])
+        markets.set(token, { markX128: BigInt(m.mark), depthUsd: BigInt(m.depth), hasDepth: m.hasDepth })
+        markedAt[`0x${token.toString(16)}`] = BigInt(at)
+      } catch {
+        // No fresh price: the position is shown at its cost.
+      }
+    })
+  )
+  const appliesAt = fullyAppliesAt(record?.rules, savedAt, now)
+  return {
+    view: tradingView(current, rules, now, markets, USDC_DECIMALS, record && record.pending.kind !== PENDING_NONE ? fill : 0n),
+    ...(appliesAt !== undefined && saved ? { saved, appliesAt } : {}),
+    fresh: !record,
+    now,
+    lastAt: current.lastAt,
+    markedAt,
+  }
 }
 
 // ---- The session (tab memory only), as in store.tsx ----
@@ -185,7 +282,6 @@ interface BnbExtra {
 const freshDraft = (): Draft => ({
   ...defaultDraft({ chainId: BNB_TESTNET, registry: REGISTRY }),
   window: BLOCKS_PER_DAY.toString(),
-  allowWithdraw: false,
   rules: [{ token: WBNB, perTx: "0.001", perWindow: "0.005" }],
 })
 
@@ -208,6 +304,11 @@ const log = (e: Omit<ActivityEntry, "id" | "at">) => {
   force()
 }
 const tokenLookups = new Map<string, TokenLookup>()
+function tokenDecimals(token: bigint): number {
+  const hex = `0x${token.toString(16)}`
+  const l = tokenLookups.get(hex)
+  return findKnownToken(BNB_TESTNET, REGISTRY, hex)?.decimals ?? (l?.state === "ok" ? l.decimals : 18)
+}
 
 /** A wallet or contract error in plain words. */
 function errorText(e: unknown): string {
@@ -415,6 +516,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     if (!keyOk || !words) {
       session.viewingKey = undefined
       session.limits = undefined
+      session.trading = undefined
       session.balances = undefined
       force()
       return
@@ -437,12 +539,14 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     extra.contacts = policy.recipients.map((address, i) => ({ address, name: names[i] ?? "" })).filter((c) => c.name)
     const identityKey = identityKeyOf(k!, found)
     const payments = await countPayments(identityKey)
-    const state = payments > 0n ? await readRecord(identityKey, payments - 1n) : decodeSpendState(Array(11).fill(0n))
+    const { state, trading: record, fill } = payments > 0n ? await readRecord(identityKey, payments - 1n) : GENESIS()
+    const trading = policy.trading || record ? await readTrading(found, policy.trading, record, fill) : undefined
     if (stale()) return
+    session.trading = trading
     session.limits = computeLimits(policy, state, { block: BigInt(block), paused, agentActive: entry.hasAgent, agentsPaused })
-    session.limitDecimals = { [`0x${BigInt(WBNB).toString(16)}`]: 18 }
+    session.limitDecimals = Object.fromEntries(policy.tokenRules.map((r) => [`0x${r.token.toString(16)}`, tokenDecimals(r.token)]))
     if (fresh || (!session.draftDirty && session.guardrailsShown !== BigInt(gv))) {
-      session.draft = set ? guardrailsToDraft(policy, BigInt(block), () => 18, extra.contacts) : freshDraft()
+      session.draft = set ? guardrailsToDraft(policy, BigInt(block), tokenDecimals, extra.contacts) : freshDraft()
       session.draftDirty = false
       session.draftSaved = set
       session.guardrailsShown = BigInt(gv)
@@ -450,13 +554,17 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     force()
     // The private balance, read from the pool the way the agent reads it (it can take a few seconds).
     try {
-      const spendable = session.poolPublicKey
-        ? await spendableBalance(await PoolReader.at(httpRpc(RPC_URL, { batchSize: 20 }), POOL), BigInt(found), k!, BigInt(WBNB))
-        : 0n
+      const reader = session.poolPublicKey ? await PoolReader.at(httpRpc(RPC_URL, { batchSize: 20 }), POOL) : undefined
+      const held = await Promise.all(
+        BNB_TOKENS.map(async (x) => ({
+          token: x.address,
+          amount: reader ? await spendableBalance(reader, BigInt(found), k!, x.address) : 0n,
+          decimals: x.decimals ?? 18,
+        }))
+      )
       if (stale() || extra.vaultAddress !== found) return
       // In whole gwei: setting up an agent leaves 1 wei in its balance, which is not money to show.
-      const amount = spendable - (spendable % GWEI)
-      session.balances = amount > 0n ? [{ token: BigInt(WBNB), amount, decimals: 18 }] : []
+      session.balances = held.map((x) => ({ ...x, amount: x.amount - (x.amount % GWEI) })).filter((x) => x.amount > 0n)
       session.balancesFailed = false
     } catch {
       if (stale()) return
@@ -762,15 +870,12 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       decimalsOf: (token) => (findKnownToken(BNB_TESTNET, REGISTRY, `0x${token.toString(16)}`)?.decimals ?? tokenDecimals(token)),
       nameOf: (token) => tokenName(`0x${token.toString(16)}`),
     })
-    if (g.usdcMaxPerTx || g.recipientMaxUsdcPerTx?.some((x) => x !== 0n))
-      throw new Error("Limits in dollars are coming soon on BNB Chain testnet. Set token limits instead.")
-    if (g.protocols.length || g.realWorld?.length || g.trading)
-      throw new Error("Apps, real-world purchases and trading are coming soon on BNB Chain testnet.")
-    if (g.tokenRules.length === 0) throw new Error("Add a token limit. Without one, your agent can’t pay anything.")
-    if (g.recipients.length > MAX_BNB_RECIPIENTS) throw new Error(`List at most ${MAX_BNB_RECIPIENTS} wallets on BNB Chain testnet.`)
-    for (const r of [...g.recipients, ...g.tokenRules.map((x) => x.token)])
+    if (g.protocols.length || g.realWorld?.length) throw new Error("Apps and real-world purchases are coming soon on BNB Chain testnet.")
+    if (g.tokenRules.length === 0 && !g.usdcMaxPerTx && !g.trading)
+      throw new Error("Set a limit in dollars or for a token. Without one, your agent can’t pay anything.")
+    for (const r of [...g.recipients, ...g.tokenRules.map((x) => x.token), ...(g.trading?.tokens ?? [])])
       if (r >= 1n << 160n) throw new Error(`${`0x${r.toString(16)}`} isn’t a BNB Chain address.`)
-    return { ...g, allowWithdraw: false }
+    return g
   }
 
   async function saveGuardrails(): Promise<void> {
@@ -925,10 +1030,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       const [count, tip] = await Promise.all([countPayments(identityKey).then(Number), readProvider.getBlockNumber()])
       const to = older && known.length ? known[known.length - 1].n - 1 : count
       const from = older || !known.length ? Math.max(0, to - HISTORY_PAGE) : known[0].n
-      const states = await Promise.all(
+      const records = await Promise.all(
         Array.from({ length: to - from + (from > 0 ? 1 : 0) }, (_, i) => readRecord(identityKey, BigInt(i + from - (from > 0 ? 1 : 0))))
       )
-      if (from === 0) states.unshift(decodeSpendState(Array(11).fill(0n)))
+      if (from === 0) records.unshift(GENESIS())
+      const states = records.map((r) => r.state)
       const found: AgentTx[] = await Promise.all(
         Array.from({ length: to - from }, async (_, i): Promise<AgentTx> => {
           const [previous, state] = [states[i], states[i + 1]]
@@ -939,14 +1045,15 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
             block: proven,
             out: spentBetween(previous, state).map((o) => ({ ...o, decimals: tokenDecimals(o.token) })),
             back: [],
+            ...tradeRow(records[i], records[i + 1]),
           }
           // Without its transaction (the node keeps no old logs), the payment is still listed.
           try {
             const slot = slotOf(identityKey, BigInt(from + i))
             const [l] = await registryRead.queryFilter(registryRead.filters.Settled(slot), proven, Math.min(proven + LANDING_BLOCKS, tip))
             if (!l) return row
-            const b = await readProvider.getBlock(l.blockNumber)
-            return { ...row, hash: l.transactionHash, block: l.blockNumber, time: b?.timestamp }
+            const [b, tx] = await Promise.all([readProvider.getBlock(l.blockNumber), readProvider.getTransaction(l.transactionHash)])
+            return { ...row, ...(tx && !row.trade ? withdrawalRow(tx.data) : {}), hash: l.transactionHash, block: l.blockNumber, time: b?.timestamp }
           } catch {
             return row
           }
@@ -964,11 +1071,6 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  function tokenDecimals(token: bigint): number {
-    const hex = `0x${token.toString(16)}`
-    const l = tokenLookups.get(hex)
-    return findKnownToken(BNB_TESTNET, REGISTRY, hex)?.decimals ?? (l?.state === "ok" ? l.decimals : 18)
-  }
   function tokenLookup(address: string): TokenLookup | undefined {
     try {
       const known = findKnownToken(BNB_TESTNET, REGISTRY, address)
@@ -1002,11 +1104,13 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     return l?.state === "ok" && l.symbol ? l.symbol : "this token"
   }
 
-  /** The WBNB the wallet can add: its WBNB, and its BNB above a gas reserve (wrapped when added). */
+  /** What the wallet can add of a token; for WBNB, its BNB above a gas reserve too (wrapped when added). */
   async function walletBalance(token: bigint): Promise<string | undefined> {
     const wallet = extra.wallet
-    if (!wallet || token !== BigInt(WBNB)) return undefined
+    if (!wallet || findKnownToken(BNB_TESTNET, REGISTRY, `0x${token.toString(16)}`) === undefined) return undefined
     try {
+      if (token !== BigInt(WBNB))
+        return formatUnits(await read(getAddress("0x" + token.toString(16).padStart(40, "0")), TOKEN_ABI).balanceOf(wallet), tokenDecimals(token))
       const [wrapped, native] = await Promise.all([read(WBNB, TOKEN_ABI).balanceOf(wallet), readProvider.getBalance(wallet)])
       return formatUnits(BigInt(wrapped) + (native > GAS_RESERVE ? native - GAS_RESERVE : 0n), 18)
     } catch {
@@ -1033,10 +1137,11 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
       setFunding({ ...tag, state: "error", message })
       setStatus("fund", message, "err")
     }
-    if (token !== BigInt(WBNB)) return fail("Only WBNB can be added on BNB Chain testnet for now.")
+    const known = findKnownToken(BNB_TESTNET, REGISTRY, `0x${token.toString(16)}`)
+    if (!known) return fail("This token can’t be added on BNB Chain testnet.")
     let amount: bigint
     try {
-      amount = parseUnits(amountText.trim(), 18)
+      amount = parseUnits(amountText.trim(), known.decimals ?? 18)
     } catch {
       return fail("Enter an amount as a number, like 0.05.")
     }
@@ -1056,6 +1161,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         owner: wallet,
         root,
         vault: vaultAddress,
+        token: { address: getAddress("0x" + token.toString(16).padStart(40, "0")), symbol: known.symbol, decimals: known.decimals ?? 18 },
         amount,
         held,
         reserved: (session.vaults ?? []).reduce(
@@ -1066,7 +1172,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         stillSelected: () => session.vault === vault && extra.wallet === wallet && extra.seedHex === root,
         onStep: (step) => setFunding({ ...tag, state: "running", step }),
       })
-      const moved = `${amountText.trim()} WBNB`
+      const moved = `${amountText.trim()} ${known.symbol}`
       if (done.sent === 0n) {
         // The first time: it waits in the owner's private balance, and the page offers to send it.
         log({ label: `Deposited ${moved} into your private balance`, kind: "ok", hash: done.hash, agent: tag.agent })
@@ -1076,7 +1182,7 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
         return
       }
       log({ label: `Added ${moved}`, kind: "ok", hash: done.hash, agent: tag.agent })
-      setFunding({ ...tag, state: "done", amount: amountText.trim(), symbol: "WBNB" })
+      setFunding({ ...tag, state: "done", amount: amountText.trim(), symbol: known.symbol })
       setStatus("fund", `Added ${moved}.`, "ok")
       void refresh()
     } catch (e) {
@@ -1087,6 +1193,111 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  /** Test tokens from their faucet, once a day per wallet, in the owner's own wallet. */
+  async function takeTestTokens(token: bigint): Promise<void> {
+    const symbol = tokenName(`0x${token.toString(16)}`)
+    setBusy((b) => ({ ...b, fund: true }))
+    try {
+      const address = getAddress("0x" + token.toString(16).padStart(40, "0"))
+      const s = await signer()
+      const wallet = getAddress(await s.getAddress())
+      const faucet = new Contract(address, TOKEN_ABI, s)
+      try {
+        await faucet.faucet.staticCall(wallet)
+      } catch {
+        throw new Error(`This wallet already took its test ${symbol} today. Try again tomorrow.`)
+      }
+      await sendTx((x) => (faucet.connect(x) as Contract).faucet(wallet))
+      toast.success(`Test ${symbol} added to your wallet.`)
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusy((b) => ({ ...b, fund: false }))
+    }
+  }
+
+  function isPriced(address: bigint): boolean | undefined {
+    const key = `0x${address.toString(16)}`
+    const known = pricedTokens.get(key)
+    if (known !== undefined) return known === "loading" ? undefined : known
+    if (address >= 1n << 160n) return false
+    pricedTokens.set(key, "loading")
+    void marketsRead.poolOf(getAddress("0x" + address.toString(16).padStart(40, "0"))).then(
+      (pool: string) => {
+        pricedTokens.set(key, pool !== ZeroAddress)
+        force()
+      },
+      () => pricedTokens.delete(key)
+    )
+    return undefined
+  }
+
+  /** The Trading page's controls, saved as a change to the saved guardrails (as on Starknet). */
+  async function changeTrading(change: "ask" | "restart"): Promise<boolean> {
+    if (!session.draftSaved || session.draftDirty || !session.draft.trading) {
+      setStatus("trading", session.draftDirty ? "You have unsaved changes on the Guardrails page. Save or undo them first." : "Open your agent first, then try again.", "err")
+      return false
+    }
+    const before = JSON.parse(JSON.stringify(session.draft)) as Draft
+    const rules = session.draft.trading
+    if (change === "ask") rules.mode = "ask"
+    else rules.restart = (BigInt(rules.restart || "0") + 1n).toString()
+    session.draftDirty = true
+    session.draftSaved = false
+    force()
+    await saveGuardrails()
+    if (session.draftDirty) {
+      // Not saved: the draft goes back to the saved rules (why is in the save's own status).
+      session.draft = before
+      session.draftDirty = false
+      session.draftSaved = true
+      force()
+      return false
+    }
+    setStatus("trading", change === "ask" ? "Done. Every buy now needs your OK." : "Restart saved. It applies once your wait for looser changes has passed.", "ok")
+    return true
+  }
+
+  /**
+   * Lets through one buy the trading rules held back (the agent's link): the owner signs it, and it is
+   * left on the registry encrypted for the agent. A private agent's owner key signs here and the
+   * paymaster sends it. A linked agent's approval is signed by the wallet, and goes through the
+   * paymaster too: sent from the wallet, it would show when that owner's agent is about to trade.
+   */
+  async function approveTrade(request: TradeApprovalRequest): Promise<boolean> {
+    const done = await track("approve", async () => {
+      if (!extra.seedHex) await openAgents()
+      const { vaults } = await discover(extra.wallet!, extra.seedHex)
+      const row = vaults.find((v) => BigInt(v.address) === request.vault)
+      if (!row?.seed) throw new Error("This request is for an agent of another wallet. Connect the wallet that owns it.")
+      const commitment = await read(row.address, VAULT_ABI).viewingCommitment()
+      const seed = [row.seed, extra.seedHex!].find((x) => viewingCommitment(viewingKeyOf(x)) === commitment)
+      if (!seed) throw new Error("This wallet can’t open this agent. Reconnect it, then try again.")
+      const label = session.vaults?.find((v) => v.address === request.vault)?.label ?? "Your agent"
+      const identityKey = identityKeyOf(viewingKeyOf(seed), row.address)
+      const { approvals, free } = await readApprovals(
+        identityKey,
+        async (slot) => [...(await registryRead.approval(slot))],
+        (mark) => registryRead.approvalUsed(mark)
+      )
+      const now = BigInt((await readProvider.getBlock("latest"))!.timestamp)
+      const until = (at: bigint) => new Date(Number(at) * 1000).toLocaleTimeString()
+      const already = approvals.find((a) => a.token === request.token && !a.used && a.expiresAt > now && a.maxUsd >= request.maxUsdc)
+      if (already) {
+        setStatus("approve", `Already approved. ${label} can buy until ${until(already.expiresAt)}.`, "ok")
+        return true
+      }
+      const approval = { vault: row.address, token: request.token, maxUsd: request.maxUsdc, expiresAt: now + APPROVAL_SECONDS }
+      const by = row.ownerKey ?? (await signer())
+      const left = await sealTradeApproval(identityKey, free, approval, (message) => by.signTypedData(DOMAIN, APPROVE_TRADE_TYPES, message))
+      const hash = await relayed({ action: "approval", ...left })
+      log({ label: "Buy approved", kind: "ok", hash, agent: label })
+      setStatus("approve", `Approved. ${label} can make this buy within the next 30 minutes, once.`, "ok")
+      return true
+    })
+    return done === true
+  }
+
   const connected = extra.wallet !== undefined
   const vaultLabel = selectedLabel() ?? defaultVaultLabel(0)
   const value: TyphoonState = {
@@ -1094,9 +1305,9 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     serviceWallet: () => undefined,
     openServiceWallets: async () => {},
     approvePurchase: async () => false,
-    approveTrade: async () => false,
-    changeTrading: async () => false,
-    refreshTrading: async () => {},
+    approveTrade,
+    changeTrading,
+    refreshTrading: refresh,
     readPurchaseApprovals: async () => undefined,
     session,
     connected,
@@ -1114,7 +1325,8 @@ export function BnbProvider({ children }: { children: React.ReactNode }) {
     lookupToken,
     tokenLookup,
     tokenName,
-    isPriced: () => false,
+    isPriced,
+    takeTestTokens,
     updateDraft: (fn, opts) => {
       fn(session.draft)
       if (!opts?.seed) {

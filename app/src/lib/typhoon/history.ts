@@ -35,6 +35,8 @@ export interface AgentTx {
   adapter?: bigint
   /** For an app interaction: the tokens it got back into the agent's private balance. */
   back: bigint[]
+  /** For a trade read from its own record (BNB Chain): what it was. */
+  trade?: "buy" | "sell"
 }
 
 const STATE_ADVANCED = hash.getSelectorFromName("StateAdvanced")

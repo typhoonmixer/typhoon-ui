@@ -1,4 +1,4 @@
-import { CalendarDaysIcon, WalletIcon, ArrowUpRightIcon, BlocksIcon, CandlestickChartIcon, CircleDollarSignIcon, ShoppingBagIcon } from "lucide-react"
+import { CalendarDaysIcon, ArrowUpRightIcon, BlocksIcon, CandlestickChartIcon, CircleDollarSignIcon, ShoppingBagIcon } from "lucide-react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 
@@ -38,25 +38,21 @@ const starknetExamples = [
 ] as const
 
 const bnbExamples = [
+  starknetExamples[0],
   {
-    id: "general", label: "Per transfer", icon: CircleDollarSignIcon,
-    rule: "Allow payments up to 0.001 WBNB each.",
-    rows: [["Market data", "0.0005 WBNB", "Allowed", "Within the limit"], ["Compute time", "0.002 WBNB", "Blocked", "Above the limit"]],
-  },
-  {
-    id: "daily", label: "Window limit", icon: CalendarDaysIcon,
-    rule: "Limit spending to 0.005 WBNB every 86,400 blocks. This window, 0.001 WBNB remains.",
-    rows: [["First payment", "0.001 WBNB", "Allowed", "Uses the remaining budget"], ["Next payment", "0.001 WBNB", "Blocked", "Window limit reached"]],
-  },
-  {
-    id: "wallets", label: "Recipients", icon: WalletIcon,
-    rule: "Send payments only to an address you choose.",
-    rows: [["Trusted wallet", "0.001 WBNB", "Allowed", "Matches the saved address"], ["New wallet", "0.001 WBNB", "Blocked", "Different address"]],
+    id: "daily", label: "Daily limit", icon: CalendarDaysIcon,
+    rule: "Spend up to $200 a day in total. Today, $40 remains.",
+    rows: [["Compute time", "$25.00", "Paid", "Within today’s limit"], ["Market data", "$30.00", "Blocked", "Today’s limit reached"]],
   },
   {
     id: "withdraw", label: "Withdrawals", icon: ArrowUpRightIcon,
-    rule: "Agents can send private transfers only. Public withdrawals are coming soon.",
-    rows: [["Private payment", "0.001 WBNB", "Allowed", "Within your limits"], ["Withdrawal", "0.001 WBNB", "Blocked", "Withdrawals disabled"]],
+    rule: "Keep every payment private. Withdrawals to public addresses are off.",
+    rows: [["Private payment", "$20.00", "Paid", "Within your limits"], ["Withdrawal", "$20.00", "Blocked", "Withdrawals are off"]],
+  },
+  {
+    id: "trading", label: "Trading", icon: CandlestickChartIcon,
+    rule: "Buy BTC up to $50 automatically. Sell when it falls 10%.",
+    rows: [["Buy BTC", "$40.00", "Allowed", "Within your limits"], ["Buy BTC", "$90.00", "Review", "Needs your approval"]],
   },
 ] as const
 

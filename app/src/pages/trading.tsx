@@ -1,6 +1,6 @@
 // The Trading page: how the selected agent is trading (its money, today's result, its positions and
 // their stops, what holds its buys back) and the owner's controls (ask before every buy, restart
-// after the drawdown stop, pause the agent, take money out). Read with the viewing key, like the
+// after the drawdown stop, pause the agent). Read with the viewing key, like the
 // limits; the rules themselves are set under Guardrails > Trading. Technical detail: docs/TRADING.md.
 import * as React from "react"
 import {
@@ -13,7 +13,6 @@ import {
   RotateCcwIcon,
   ShieldCheckIcon,
   TrendingDownIcon,
-  WalletIcon,
 } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -24,7 +23,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { RequireVault } from "@/components/typhoon/gate"
 import { Ledger, PageHeader, Panel, Section, StatCard } from "@/components/typhoon/layout"
 import { StatusAlert } from "@/components/typhoon/status-alert"
-import { hrefOf } from "@/lib/router"
 import { type TradingSnapshot, useTyphoon } from "@/lib/typhoon/store"
 import { cn } from "@/lib/utils"
 
@@ -202,7 +200,7 @@ function Controls({ snap }: { snap: TradingSnapshot }) {
               v.rules.auto ? `On its own up to ${money(v.rules.autoMaxUsd)}, asks you above` : "Asks you before every buy",
             ],
             ["Selling", "Always allowed, on its own"],
-            ["Taking money out", v.rules.noWithdrawals ? "Only you, from Funding" : `${who} may pay and withdraw within its other guardrails`],
+            ["Taking money out", v.rules.noWithdrawals ? `Off while ${who} may only trade. Change it in Guardrails › Trading` : `${who} may pay and withdraw within its other guardrails`],
           ]}
         />
         {!rulesShown && (
@@ -239,12 +237,6 @@ function Controls({ snap }: { snap: TradingSnapshot }) {
                 Pause {who}
               </Button>
             ))}
-          <Button variant="ghost" asChild>
-            <a href={hrefOf("funding")}>
-              <WalletIcon data-icon="inline-start" />
-              Take money out
-            </a>
-          </Button>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
           Pausing stops everything at once, selling included. A restart, like any looser change, waits{" "}
